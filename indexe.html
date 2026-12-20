@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>House AR Indoor Navigation</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; overflow: hidden; background: #111; color: #fff; }
+    #hud {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 10;
+      padding: 14px; background: rgba(15, 23, 42, 0.85); backdrop-filter: blur(8px);
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .row { display: flex; gap: 8px; align-items: center; }
+    select, button {
+      padding: 10px 12px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600;
+    }
+    select { flex: 1; background: #1e293b; color: #fff; border: 1px solid #334155; }
+    button { background: #10b981; color: #052e16; cursor: pointer; }
+    button.secondary { background: #3b82f6; color: #fff; }
+    #status { font-size: 13px; color: #94a3b8; }
+    #ar-btn-wrap {
+      position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%); z-index: 10;
+    }
+  </style>
+</head>
+<body>
+
+<div id="hud">
+  <div class="row">
+    <select id="dest-select">
+      <option value="hall">Hall (Center)</option>
+      <option value="dining">Dining Room</option>
+      <option value="front_kitchen">Front Kitchen</option>
+      <option value="inner_kitchen">Inner Kitchen</option>
+      <option value="mid_bed">Middle Bedroom</option>
+      <option value="corner_bed">Corner Bedroom</option>
+    </select>
+    <button class="secondary" id="recenter-btn">Reset at Main Door</button>
+  </div>
+  <div id="status">1. Stand at Main Door (D) facing straight into Hall. 2. Tap START AR.</div>
+</div>
+
+<div id="ar-btn-wrap"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com",
+    "three/addons/": "https://unpkg.com"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { ARButton } from 'three/addons/webxr/ARButton.js';
+
+// 1. HOUSE WAYPOINT GRAPH (Meters relative to Main Door D =)
+// Forward into Hall = -Z | Left = -X | Right = +X
+const NODES = {
+  main_door:     { x:  0.00, z:  0.00, name: 'Main Door (Start)' },
+  hall_entry:    { x: -1.20, z: -0.90, name: 'Hall Entry' },
+  hall_center:   { x: -2.40, z: -1.40, name: 'Hall Center' },
+  hall_west:     { x: -3.80, z: -1.40, name: 'Hall West Corridor' },
+  hall_north:    { x: -1.80, z: -2.80, name: 'Hall North Passage' },
+  hall_ne:       { x:  0.30, z: -2.80, name: 'Hall Northeast' },
+  dining_door:   { x: -3.80, z:  0.40, name: 'Dining Opening' },
+  dining:        { x: -3.80, z:  1.80, name: 'Dining Room' },
+  front_kitchen: { x: -6.20, z:  1.80, name: 'Front Kitchen' },
+  inner_kitchen: { x: -5.80, z: -1.50, name: 'Inner Kitchen' },
+  mid_bed:       { x: -1.80, z: -4.20, name: 'Middle Bedroom' },
+  corner_bed:    { x:  0.40, z: -4.20, name: 'Corner Bedroom' },
+  hall:          { x: -2.40, z: -1.40, name: 'Hall Center' }
+};
+
+// Walkable connections through doors (prevents arrows going through walls)
+const EDGES = {
+  main_door:     ['hall_entry'],
+  hall_entry:    ['main_door', 'hall_center', 'hall_ne'],
+  hall_center:   ['hall_entry', 'hall_west', 'hall_north', 'hall'],
+  hall:          ['hall_center'],
+  hall_west:     ['hall_center', 'dining_door', 'inner_kitchen'],
+  dining_door:   ['hall_west', 'dining'],
+  dining:        ['dining_door', 'front_kitchen'],
+  front_kitchen: ['dining'],
+  inner_kitchen: ['hall_west'],
+  hall_north:    ['hall_center', 'mid_bed', 'hall_ne'],
+  mid_bed:       ['hall_north'],
+  hall_ne:       ['hall_entry', 'hall_north', 'corner_bed'],
+  corner_bed:    ['hall_ne']
+};
+
+// Shortest path finder (BFS / Dijkstra)
+function findPath(startKey, goalKey) {
+  const queue = [[startKey]];
+  const visited = new Set([startKey]);
+  while (queue.length > 0) {
+    const path = queue.shift();
+    const node = path[path.length - 1];
+    if (node === goalKey) return path.map(k => NODES[k]);
+    for (const neighbor of (EDGES[node] || [])) {
+      if (!visited.has(neighbor)) {
+        visited.add(neighbor);
+        queue.push([...path, neighbor]);
+      }
+    }
+  }
+  return [NODES[startKey], NODES[goalKey]];
+}
+
+// 2. THREE.JS + WEBXR SETUP
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 50);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const light = new THREE.HemisphereLight(0xffffff, 0x444444, 1.5);
+scene.add(light);
+
+// World Root holds the virtual floorplan; moving/rotating this aligns real & virtual worlds
+const worldRoot = new THREE.Group();
+scene.add(worldRoot);
+
+// Group holding the glowing floor path & destination beacon
+const navGroup = new THREE.Group();
+worldRoot.add(navGroup);
+
+// Floating 3D directional pointer in front of camera
+const pointerGeo = new THREE.ConeGeometry(0.12, 0.35, 16);
+pointerGeo.rotateX(Math.PI / 2);
+const pointerMat = new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x059669 });
+const floatingArrow = new THREE.Mesh(pointerGeo, pointerMat);
+scene.add(floatingArrow);
+
+// 3. DRAW PATH ON FLOOR (1.2m below phone eye level)
+const FLOOR_Y = -1.25;
+let currentWaypoints = [];
+
+function buildRouteVisuals() {
+  while (navGroup.children.length) navGroup.remove(navGroup.children[0]);
+
+  const destKey = document.getElementById('dest-select').value;
+  currentWaypoints = findPath('main_door', destKey);
+
+  // Create glowing path chevrons every 0.6 meters along path
+  for (let i = 0; i < currentWaypoints.length - 1; i++) {
+    const a = new THREE.Vector3(currentWaypoints[i].x, FLOOR_Y, currentWaypoints[i].z);
+    const b = new THREE.Vector3(currentWaypoints[i + 1].x, FLOOR_Y, currentWaypoints[i + 1].z);
+    const dist = a.distanceTo(b);
+    const steps = Math.max(1, Math.floor(dist / 0.6));
+
+    for (let s = 0; s <= steps; s++) {
+      const pos = new THREE.Vector3().lerpVectors(a, b, s / steps);
+      const chevron = new THREE.Mesh(
+        new THREE.ConeGeometry(0.14, 0.3, 3),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+      );
+      chevron.rotation.x = Math.PI / 2;
+      chevron.position.copy(pos);
+      chevron.lookAt(b.x, FLOOR_Y, b.z);
+      navGroup.add(chevron);
+    }
+  }
+
+  // Destination Pin
+  const end = currentWaypoints[currentWaypoints.length - 1];
+  const pin = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.25, 0.25, 0.05, 24),
+    new THREE.MeshBasicMaterial({ color: 0x10b981 })
+  );
+  pin.position.set(end.x, FLOOR_Y, end.z);
+  navGroup.add(pin);
+}
+
+// 4. ALIGN VIRTUAL MAIN DOOR TO PHONE'S CURRENT POSE
+function recenterAtMainDoor() {
+  const camPos = new THREE.Vector3();
+  const camQuat = new THREE.Quaternion();
+  camera.getWorldPosition(camPos);
+  camera.getWorldQuaternion(camQuat);
+
+  // Extract yaw (horizontal heading) only so floor stays flat
+  const euler = new THREE.Euler().setFromQuaternion(camQuat, 'YXZ');
+  worldRoot.position.set(camPos.x, camPos.y, camPos.z);
+  worldRoot.rotation.set(0, euler.y, 0);
+
+  document.getElementById('status').textContent = 'Aligned at Main Door! Follow the blue floor arrows.';
+}
+
+document.getElementById('dest-select').addEventListener('change', buildRouteVisuals);
+document.getElementById('recenter-btn').addEventListener('click', recenterAtMainDoor);
+
+// WebXR AR Button (dom-overlay keeps dropdown & reset button visible inside AR!)
+const arButton = ARButton.createButton(renderer, {
+  optionalFeatures: ['dom-overlay'],
+  domOverlay: { root: document.getElementById('hud') }
+});
+document.getElementById('ar-btn-wrap').appendChild(arButton);
+
+renderer.xr.addEventListener('sessionstart', () => {
+  buildRouteVisuals();
+  setTimeout(recenterAtMainDoor, 400);
+});
+
+// 5. RENDER LOOP & LIVE DISTANCE / TURN GUIDANCE
+const statusEl = document.getElementById('status');
+renderer.setAnimationLoop(() => {
+  if (renderer.xr.isPresenting && currentWaypoints.length > 0) {
+    const userWorld = new THREE.Vector3();
+    camera.getWorldPosition(userWorld);
+
+    // Convert user's real-world position into House local coordinates
+    const userHouse = worldRoot.worldToLocal(userWorld.clone());
+
+    // Find next ahead waypoint
+    let target = currentWaypoints[currentWaypoints.length - 1];
+    for (let i = 0; i < currentWaypoints.length - 1; i++) {
+      const wp = new THREE.Vector3(currentWaypoints[i].x, 0, currentWaypoints[i].z);
+      const dist = Math.hypot(userHouse.x - wp.x, userHouse.z - wp.z);
+      if (dist > 0.7) { target = currentWaypoints[i]; break; }
+    }
+
+    const finalDest = currentWaypoints[currentWaypoints.length - 1];
+    const remDist = Math.hypot(userHouse.x - finalDest.x, userHouse.z - finalDest.z);
+
+    // Position floating compass arrow 1.2m ahead of user pointing toward next turn
+    const forward = new THREE.Vector3(0, 0, -1.2).applyQuaternion(camera.quaternion);
+    floatingArrow.position.copy(userWorld).add(forward);
+    floatingArrow.position.y -= 0.25;
+
+    const targetWorld = worldRoot.localToWorld(new THREE.Vector3(target.x, userHouse.y - 0.25, target.z));
+    floatingArrow.lookAt(targetWorld);
+
+    statusEl.textContent = remDist < 0.9
+      ? `Arrived at ${finalDest.name}!`
+      : `To ${finalDest.name}: ${remDist.toFixed(1)} m remaining`;
+  }
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
