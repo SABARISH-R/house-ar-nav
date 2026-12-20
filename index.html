@@ -25,7 +25,6 @@
       background: #10b981; color: #052e16; box-shadow: 0 8px 24px rgba(16,185,129,0.4);
     }
   </style>
-  <!-- Reliable standard Three.js script (no importmap needed) -->
   <script src="https://jsdelivr.net"></script>
 </head>
 <body>
@@ -48,12 +47,12 @@
 <button id="start-ar-btn">START AR</button>
 
 <script>
-(function () {
+window.addEventListener('load', function () {
   const statusEl = document.getElementById('status');
   const startBtn = document.getElementById('start-ar-btn');
 
   if (typeof THREE === 'undefined') {
-    statusEl.textContent = 'Error: Three.js failed to load. Check internet connection.';
+    statusEl.textContent = 'Error: Three.js blocked or offline. Refresh page.';
     return;
   }
 
@@ -127,7 +126,6 @@
   const navGroup = new THREE.Group();
   worldRoot.add(navGroup);
 
-  // Floating 3D directional arrow in front of camera
   const pointerGeo = new THREE.ConeGeometry(0.12, 0.35, 16);
   pointerGeo.rotateX(Math.PI / 2);
   const pointerMat = new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x059669 });
@@ -188,14 +186,14 @@
 
   // 3. CHECK WEBXR SUPPORT & LAUNCH AR
   if (!navigator.xr) {
-    statusEl.textContent = 'WebXR not supported in this browser. Open in Google Chrome on Android.';
+    statusEl.textContent = 'WebXR not supported here. Open in Google Chrome on Android.';
     startBtn.style.display = 'none';
     return;
   }
 
   navigator.xr.isSessionSupported('immersive-ar').then((supported) => {
     if (!supported) {
-      statusEl.textContent = 'AR not supported. Install/update Google Play Services for AR.';
+      statusEl.textContent = 'AR not supported. Update Google Play Services for AR.';
       startBtn.style.display = 'none';
       return;
     }
@@ -249,3 +247,11 @@
 
       statusEl.textContent = remDist < 0.9
         ? `Arrived at ${finalDest.name}!`
+        : `To ${finalDest.name}: ${remDist.toFixed(1)} m remaining`;
+    }
+    renderer.render(scene, camera);
+  });
+});
+</script>
+</body>
+</html>
