@@ -25,7 +25,7 @@
       background: #10b981; color: #052e16; box-shadow: 0 8px 24px rgba(16,185,129,0.4);
     }
   </style>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" integrity="sha512-dLxUelApnYxpLt6K2iomGngnHO83iUvZytA3YjDUCjT0HDOHKXnVYdf3hU4JjM8uEhxf9nD1/ey98U3t2vZ0qQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script src="https://cloudflare.com" integrity="sha512-dLxUelApnYxpLt6K2iomGngnHO83iUvZytA3YjDUCjT0HDOHKXnVYdf3hU4JjM8uEhxf9nD1/ey98U3t2vZ0qQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 </head>
 <body>
 
@@ -56,8 +56,6 @@ window.addEventListener('load', function () {
     return;
   }
 
-  // 1. HOUSE WAYPOINT GRAPH (Meters relative to Main Door D)
-  // Forward into Hall = -Z | Left = -X | Right = +X
   const NODES = {
     main_door:     { x:  0.00, z:  0.00, name: 'Main Door (Start)' },
     hall_entry:    { x: -1.20, z: -0.90, name: 'Hall Entry' },
@@ -107,7 +105,6 @@ window.addEventListener('load', function () {
     return [NODES[startKey], NODES[goalKey]];
   }
 
-  // 2. THREE.JS SCENE
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 50);
 
@@ -184,7 +181,6 @@ window.addEventListener('load', function () {
   document.getElementById('dest-select').addEventListener('change', buildRouteVisuals);
   document.getElementById('recenter-btn').addEventListener('click', recenterAtMainDoor);
 
-  // 3. CHECK WEBXR SUPPORT & LAUNCH AR
   if (!navigator.xr) {
     statusEl.textContent = 'WebXR not supported here. Open in Google Chrome on Android.';
     startBtn.style.display = 'none';
@@ -221,7 +217,6 @@ window.addEventListener('load', function () {
     }
   });
 
-  // 4. RENDER LOOP
   renderer.setAnimationLoop(() => {
     if (renderer.xr.isPresenting && currentWaypoints.length > 0) {
       const userWorld = new THREE.Vector3();
@@ -245,5 +240,15 @@ window.addEventListener('load', function () {
       const targetWorld = worldRoot.localToWorld(new THREE.Vector3(target.x, userHouse.y - 0.25, target.z));
       floatingArrow.lookAt(targetWorld);
 
-      statusEl.textContent = remDist < 0.9
-        ? `Arrived at ${finalDest.name}!`
+      if (remDist < 0.9) {
+        statusEl.textContent = 'Arrived at ' + finalDest.name + '!';
+      } else {
+        statusEl.textContent = 'To ' + finalDest.name + ': ' + remDist.toFixed(1) + ' m remaining';
+      }
+    }
+    renderer.render(scene, camera);
+  });
+});
+</script>
+</body>
+</html>
