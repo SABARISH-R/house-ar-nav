@@ -28,23 +28,23 @@
       background: #10b981; color: #052e16; box-shadow: 0 8px 24px rgba(16,185,129,0.4);
     }
   </style>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" integrity="sha512-dLxUelApnYxpLt6K2iomGngnHO83iUvZytA3YjDUCjT0HDOHKXnVYdf3hU4JjM8uEhxf9nD1/ey98U3t2vZ0qQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script src="three.min.js"></script>
 </head>
 <body>
 
 <div id="hud">
   <div class="row">
     <select id="dest-select">
-      <option value="main_door">Main Door (Exit)</option>
       <option value="hall">Hall (Center)</option>
       <option value="dining">Dining Room</option>
       <option value="front_kitchen">Front Kitchen</option>
       <option value="inner_kitchen">Inner Kitchen</option>
       <option value="mid_bed">Middle Bedroom</option>
       <option value="corner_bed">Corner Bedroom</option>
+      <option value="main_door">Main Door (Exit)</option>
     </select>
-    <button class="primary" id="recenter-btn">Reset Door</button>
-    <button class="save" id="calibrate-btn">Save Spot Here</button>
+    <button class="primary" id="recenter-btn">Lock Door</button>
+    <button class="save" id="calibrate-btn">Save Spot</button>
   </div>
   <div class="row">
     <button class="nudge" id="rot-left">↺ -15°</button>
@@ -52,7 +52,7 @@
     <button class="nudge" id="clear-cal-btn">Clear Saved</button>
     <div id="status" style="flex:1;">Loading 3D engine...</div>
   </div>
-  <div id="debug">Pos: (0.00, 0.00) | Start Node: main_door</div>
+  <div id="debug">Pos: (0.0m, 0.0m) | Waiting for AR...</div>
 </div>
 
 <button id="start-ar-btn">START AR</button>
@@ -69,7 +69,7 @@
   }
 
   // Blueprint coordinates in meters relative to Main Door D (0, 0)
-  // Forward from Main Door = -Z | Left = -X | Right = +X
+  // Forward into Hall = -Z | Left = -X | Right = +X
   const DEFAULT_NODES = {
     main_door:     { x:  0.00, z:  0.00, name: 'Main Door' },
     hall_entry:    { x:  0.00, z: -1.20, name: 'Hall Entry' },
@@ -85,7 +85,7 @@
   };
 
   let NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
-  const saved = localStorage.getItem('house_ar_nodes_v2');
+  const saved = localStorage.getItem('house_ar_nodes_v3');
   if (saved) {
     try { Object.assign(NODES, JSON.parse(saved)); } catch (e) {}
   }
@@ -138,7 +138,7 @@
     return [NODES[startKey], NODES[goalKey]];
   }
 
-  // Three.js World-Locked Floor Scene
+  // Three.js World-Locked Scene
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 50);
 
@@ -149,19 +149,29 @@
   document.body.appendChild(renderer.domElement);
 
   const worldRoot = new THREE.Group();
+  worldRoot.visible = false; // Hidden until user explicitly locks Main Door!
   scene.add(worldRoot);
 
-  // Build 3D Chevron pointing strictly along +Z (so Object3D.lookAt points the tip forward!)
+  // Permanent Red Anchor Marker at Main Door (0, 0) so you can verify zero drift!
+  const doorOriginMarker = new THREE.Mesh(
+    new THREE.RingGeometry(0.15, 0.25, 24),
+    new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide })
+  );
+  doorOriginMarker.rotation.x = -Math.PI / 2;
+  doorOriginMarker.position.set(0, 0.02, 0);
+  worldRoot.add(doorOriginMarker);
+
+  // 3D Floor Chevron pointing strictly along +Z
   function createFloorChevronGeometry() {
     const geom = new THREE.BufferGeometry();
     const vertices = new Float32Array([
-       0.00, 0.0,  0.24,  // Tip (+Z)
-      -0.18, 0.0, -0.14,  // Back-left
-       0.00, 0.0, -0.04,  // Inner notch
+       0.00, 0.0,  0.24,
+      -0.18, 0.0, -0.14,
+       0.00, 0.0, -0.04,
 
-       0.00, 0.0,  0.24,  // Tip (+Z)
-       0.00, 0.0, -0.04,  // Inner notch
-       0.18, 0.0, -0.14   // Back-right
+       0.00, 0.0,  0.24,
+       0.00, 0.0, -0.04,
+       0.18, 0.0, -0.14
     ]);
     geom.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
     geom.computeVertexNormals();
@@ -203,50 +213,65 @@
   destGroup.visible = false;
   worldRoot.add(destGroup);
 
+  let isLocked = false;
   let forceFromMainDoor = false;
 
-  // Extract pure horizontal yaw from camera look direction (works regardless of phone tilt!)
-  function getHorizontalYaw(xrCam) {
-    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(xrCam.quaternion);
-    forward.y = 0;
-    if (forward.lengthSq() < 0.0001) return 0;
-    forward.normalize();
-    return Math.atan2(-forward.x, -forward.z);
+  // Read RAW XR camera pose directly (avoids Three.js camera wrapper delay!)
+  function getRawUserPose(frame) {
+    const refSpace = renderer.xr.getReferenceSpace();
+    if (!frame || !refSpace) return null;
+    const pose = frame.getViewerPose(refSpace);
+    if (!pose) return null;
+
+    const p = pose.transform.position;
+    const o = pose.transform.orientation;
+    const pos = new THREE.Vector3(p.x, p.y, p.z);
+    const quat = new THREE.Quaternion(o.x, o.y, o.z, o.w);
+    return { pos: pos, quat: quat };
   }
 
-  function recenterAtMainDoor() {
-    const xrCam = renderer.xr.getCamera(camera);
-    const camPos = new THREE.Vector3();
-    xrCam.getWorldPosition(camPos);
+  let latestPose = null;
 
-    const yaw = getHorizontalYaw(xrCam);
-    worldRoot.position.set(camPos.x, 0, camPos.z);
+  function lockMainDoorHere() {
+    if (!latestPose) {
+      statusEl.textContent = 'Move phone slightly to detect floor first!';
+      return;
+    }
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(latestPose.quat);
+    forward.y = 0;
+    if (forward.lengthSq() > 0.0001) {
+      forward.normalize();
+    } else {
+      forward.set(0, 0, -1);
+    }
+    const yaw = Math.atan2(-forward.x, -forward.z);
+
+    // Lock Main Door (0,0) permanently to this physical floor spot
+    worldRoot.position.set(latestPose.pos.x, 0, latestPose.pos.z);
     worldRoot.rotation.set(0, yaw, 0);
     worldRoot.updateMatrixWorld(true);
-    forceFromMainDoor = true;
+    worldRoot.visible = true;
 
-    statusEl.textContent = 'Door locked! Walk forward.';
+    isLocked = true;
+    forceFromMainDoor = true;
+    statusEl.textContent = 'Main Door locked! Walk forward.';
   }
 
   document.getElementById('calibrate-btn').addEventListener('click', () => {
-    if (!renderer.xr.isPresenting) return;
+    if (!isLocked || !latestPose) return;
     const destKey = document.getElementById('dest-select').value;
-    const xrCam = renderer.xr.getCamera(camera);
-    const userWorld = new THREE.Vector3();
-    xrCam.getWorldPosition(userWorld);
-
     worldRoot.updateMatrixWorld(true);
-    const userHouse = worldRoot.worldToLocal(userWorld.clone());
+    const userHouse = worldRoot.worldToLocal(latestPose.pos.clone());
 
     NODES[destKey].x = Number(userHouse.x.toFixed(2));
     NODES[destKey].z = Number(userHouse.z.toFixed(2));
-    localStorage.setItem('house_ar_nodes_v2', JSON.stringify(NODES));
+    localStorage.setItem('house_ar_nodes_v3', JSON.stringify(NODES));
 
     statusEl.textContent = 'Saved ' + NODES[destKey].name + '!';
   });
 
   document.getElementById('clear-cal-btn').addEventListener('click', () => {
-    localStorage.removeItem('house_ar_nodes_v2');
+    localStorage.removeItem('house_ar_nodes_v3');
     NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
     statusEl.textContent = 'Cleared saved spots.';
   });
@@ -254,9 +279,15 @@
   document.getElementById('dest-select').addEventListener('change', () => {
     forceFromMainDoor = false;
   });
-  document.getElementById('recenter-btn').addEventListener('click', recenterAtMainDoor);
-  document.getElementById('rot-left').addEventListener('click', () => { worldRoot.rotation.y += THREE.MathUtils.degToRad(15); });
-  document.getElementById('rot-right').addEventListener('click', () => { worldRoot.rotation.y -= THREE.MathUtils.degToRad(15); });
+  document.getElementById('recenter-btn').addEventListener('click', lockMainDoorHere);
+  document.getElementById('rot-left').addEventListener('click', () => {
+    worldRoot.rotation.y += THREE.MathUtils.degToRad(15);
+    worldRoot.updateMatrixWorld(true);
+  });
+  document.getElementById('rot-right').addEventListener('click', () => {
+    worldRoot.rotation.y -= THREE.MathUtils.degToRad(15);
+    worldRoot.updateMatrixWorld(true);
+  });
 
   if (!navigator.xr) {
     statusEl.textContent = 'WebXR not supported.';
@@ -283,10 +314,13 @@
       renderer.xr.setReferenceSpaceType('local-floor');
       await renderer.xr.setSession(session);
       startBtn.style.display = 'none';
-      setTimeout(recenterAtMainDoor, 500);
+      isLocked = false;
+      worldRoot.visible = false;
+      statusEl.textContent = 'Point at floor & tap LOCK DOOR!';
 
       session.addEventListener('end', () => {
         startBtn.style.display = 'block';
+        isLocked = false;
         statusEl.textContent = 'AR ended. Tap START AR.';
       });
     } catch (err) {
@@ -318,63 +352,74 @@
   }
 
   const clock = new THREE.Clock();
-  renderer.setAnimationLoop(() => {
+  renderer.setAnimationLoop((timestamp, frame) => {
     const t = clock.getElapsedTime();
 
-    if (renderer.xr.isPresenting) {
-      const xrCam = renderer.xr.getCamera(camera);
-      const userWorld = new THREE.Vector3();
-      xrCam.getWorldPosition(userWorld);
+    if (renderer.xr.isPresenting && frame) {
+      const pose = getRawUserPose(frame);
+      if (pose) {
+        latestPose = pose;
 
-      worldRoot.updateMatrixWorld(true);
-      const userHouse = worldRoot.worldToLocal(userWorld.clone());
-
-      const destKey = document.getElementById('dest-select').value;
-      const startKey = forceFromMainDoor ? 'main_door' : getNearestNodeKey(userHouse.x, userHouse.z);
-      const routeNodes = findPath(startKey, destKey);
-
-      debugEl.textContent = 'Pos: (' + userHouse.x.toFixed(1) + 'm, ' + userHouse.z.toFixed(1) + 'm) | From: ' + startKey;
-
-      const poly = [new THREE.Vector3(userHouse.x, 0.03, userHouse.z)];
-      const startIdx = (routeNodes.length > 1 && startKey !== destKey) ? 1 : 0;
-      for (let i = startIdx; i < routeNodes.length; i++) {
-        poly.push(new THREE.Vector3(routeNodes[i].x, 0.03, routeNodes[i].z));
-      }
-
-      let totalRemDist = 0;
-      for (let i = 0; i < poly.length - 1; i++) {
-        totalRemDist += poly[i].distanceTo(poly[i + 1]);
-      }
-
-      const aheadSamples = getPointsAlongPath(poly, 0.65, POOL_SIZE, ARROW_SPACING);
-      for (let i = 0; i < POOL_SIZE; i++) {
-        if (i < aheadSamples.length && totalRemDist > 0.75) {
-          const sample = aheadSamples[i];
-          arrowPool[i].visible = true;
-          arrowPool[i].position.copy(sample.pos);
-
-          // Convert target to world space so Object3D.lookAt points the +Z tip accurately!
-          const worldTarget = worldRoot.localToWorld(new THREE.Vector3(sample.lookTarget.x, 0.03, sample.lookTarget.z));
-          arrowPool[i].lookAt(worldTarget);
-
-          const pulse = 0.5 + 0.5 * Math.sin(t * 6 - i * 0.9);
-          arrowPool[i].material.opacity = 0.4 + 0.6 * pulse;
-        } else {
-          arrowPool[i].visible = false;
+        if (!isLocked) {
+          // Wait until ARCore establishes stable tracking (non-zero position) then auto-lock once!
+          if (Math.hypot(pose.pos.x, pose.pos.z) > 0.001) {
+            lockMainDoorHere();
+          } else {
+            statusEl.textContent = 'Move phone slowly over floor...';
+          }
         }
-      }
 
-      const finalNode = NODES[destKey];
-      destGroup.visible = true;
-      destGroup.position.set(finalNode.x, 0.03, finalNode.z);
-      destRing.scale.setScalar(1 + 0.15 * Math.sin(t * 4));
+        if (isLocked) {
+          worldRoot.updateMatrixWorld(true);
+          const userHouse = worldRoot.worldToLocal(pose.pos.clone());
 
-      if (totalRemDist <= 0.75) {
-        statusEl.textContent = 'ARRIVED: ' + finalNode.name;
-        destRing.material.color.setHex(0x22c55e);
-      } else {
-        statusEl.textContent = finalNode.name + ' (' + totalRemDist.toFixed(1) + ' m)';
-        destRing.material.color.setHex(0x10b981);
+          const destKey = document.getElementById('dest-select').value;
+          const startKey = forceFromMainDoor ? 'main_door' : getNearestNodeKey(userHouse.x, userHouse.z);
+          const routeNodes = findPath(startKey, destKey);
+
+          debugEl.textContent = 'Pos: (' + userHouse.x.toFixed(1) + 'm, ' + userHouse.z.toFixed(1) + 'm) | From: ' + startKey;
+
+          const poly = [new THREE.Vector3(userHouse.x, 0.03, userHouse.z)];
+          const startIdx = (routeNodes.length > 1 && startKey !== destKey) ? 1 : 0;
+          for (let i = startIdx; i < routeNodes.length; i++) {
+            poly.push(new THREE.Vector3(routeNodes[i].x, 0.03, routeNodes[i].z));
+          }
+
+          let totalRemDist = 0;
+          for (let i = 0; i < poly.length - 1; i++) {
+            totalRemDist += poly[i].distanceTo(poly[i + 1]);
+          }
+
+          const aheadSamples = getPointsAlongPath(poly, 0.65, POOL_SIZE, ARROW_SPACING);
+          for (let i = 0; i < POOL_SIZE; i++) {
+            if (i < aheadSamples.length && totalRemDist > 0.75) {
+              const sample = aheadSamples[i];
+              arrowPool[i].visible = true;
+              arrowPool[i].position.copy(sample.pos);
+
+              const worldTarget = worldRoot.localToWorld(new THREE.Vector3(sample.lookTarget.x, 0.03, sample.lookTarget.z));
+              arrowPool[i].lookAt(worldTarget);
+
+              const pulse = 0.5 + 0.5 * Math.sin(t * 6 - i * 0.9);
+              arrowPool[i].material.opacity = 0.4 + 0.6 * pulse;
+            } else {
+              arrowPool[i].visible = false;
+            }
+          }
+
+          const finalNode = NODES[destKey];
+          destGroup.visible = true;
+          destGroup.position.set(finalNode.x, 0.03, finalNode.z);
+          destRing.scale.setScalar(1 + 0.15 * Math.sin(t * 4));
+
+          if (totalRemDist <= 0.75) {
+            statusEl.textContent = 'ARRIVED: ' + finalNode.name;
+            destRing.material.color.setHex(0x22c55e);
+          } else {
+            statusEl.textContent = finalNode.name + ' (' + totalRemDist.toFixed(1) + ' m)';
+            destRing.material.color.setHex(0x10b981);
+          }
+        }
       }
     }
 
