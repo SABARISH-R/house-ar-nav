@@ -18,7 +18,6 @@
     }
     select { flex: 1; background: #1e293b; color: #fff; border: 1px solid #334155; }
     button.primary { background: #10b981; color: #052e16; }
-    button.dir { background: #3b82f6; color: #fff; }
     button.save { background: #f59e0b; color: #1e1b4b; }
     button.nudge { background: #334155; color: #e2e8f0; padding: 8px 10px; }
     #status { font-size: 12px; color: #38bdf8; font-weight: 600; text-align: right; }
@@ -54,7 +53,7 @@
     <button class="nudge" id="clear-cal-btn">Clear Saved</button>
     <div id="status" style="flex:1;">Loading 3D engine...</div>
   </div>
-  <div id="debug">Pos: (0.0m, 0.0m) | Anchor: Not locked</div>
+  <div id="debug">Pos: (0.0m, 0.0m) | Anchor: Waiting</div>
 </div>
 
 <button id="start-ar-btn">START AR</button>
@@ -70,8 +69,6 @@
     return;
   }
 
-  // Blueprint coordinates in meters relative to Main Door D (0, 0)
-  // Forward into Hall = -Z | Left = -X | Right = +X
   const DEFAULT_NODES = {
     main_door:     { x:  0.00, z:  0.00, name: 'Main Door' },
     hall_entry:    { x:  0.00, z: -1.20, name: 'Hall Entry' },
@@ -87,7 +84,7 @@
   };
 
   let NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
-  const saved = localStorage.getItem('house_ar_nodes_v4');
+  const saved = localStorage.getItem('house_ar_nodes_v5');
   if (saved) {
     try { Object.assign(NODES, JSON.parse(saved)); } catch (e) {}
   }
@@ -140,7 +137,7 @@
     return [NODES[startKey], NODES[goalKey]];
   }
 
-  // Three.js World-Locked Scene
+  // Three.js Scene
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 50);
 
@@ -215,7 +212,7 @@
   destGroup.visible = false;
   worldRoot.add(destGroup);
 
-  // Reticle ring shown BEFORE locking so user sees exact floor lock point
+  // Yellow reticle shown ONLY before locking
   const reticle = new THREE.Mesh(
     new THREE.RingGeometry(0.14, 0.22, 24),
     new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide })
@@ -226,10 +223,11 @@
 
   let isLocked = false;
   let forceFromMainDoor = false;
-  let xrAnchor = null;         // True WebXR Hardware Anchor (eliminates all drift!)
-  let hitTestSource = null;    // WebXR Floor Hit-Test Source
+  let xrAnchor = null;
+  let hitTestSource = null;
   let latestHitPose = null;
   let latestViewerPose = null;
+  let pendingLockRequest = false;
 
   // Compute pure horizontal yaw from camera look direction
   function getHorizontalYaw(quat) {
@@ -243,28 +241,27 @@
     return Math.atan2(-forward.x, -forward.z);
   }
 
-  // Called ONLY on initial lock OR when user explicitly taps "Towards Entrance"
+  // Called ONLY when user explicitly taps "Towards Entrance"
   async function lockTowardsEntrance(frame) {
     if (!latestViewerPose) {
-      statusEl.textContent = 'Move phone slightly over floor first!';
+      statusEl.textContent = 'Move phone slowly over floor first!';
       return;
     }
 
     const yaw = getHorizontalYaw(latestViewerPose.quat);
     const lockQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0, 'YXZ'));
 
-    // Use real floor hit-test point if available, else floor directly beneath camera
+    // Lock exactly on the floor plane hit-test point (or beneath camera)
     const lockPos = latestHitPose
       ? new THREE.Vector3(latestHitPose.x, latestHitPose.y, latestHitPose.z)
       : new THREE.Vector3(latestViewerPose.pos.x, 0, latestViewerPose.pos.z);
 
-    // Delete old hardware anchor if re-locking
     if (xrAnchor) {
       try { xrAnchor.delete(); } catch (e) {}
       xrAnchor = null;
     }
 
-    // Request a native ARCore Spatial Anchor if supported by device
+    // Create native ARCore hardware spatial anchor
     if (frame && frame.createAnchor) {
       try {
         const anchorTransform = new XRRigidTransform(
@@ -289,11 +286,9 @@
     statusEl.textContent = 'Entrance locked! Walk forward.';
   }
 
-  let pendingLockRequest = false;
-
   document.getElementById('lock-entrance-btn').addEventListener('click', () => {
     pendingLockRequest = true;
-    statusEl.textContent = 'Locking towards entrance...';
+    statusEl.textContent = 'Locking entrance...';
   });
 
   document.getElementById('calibrate-btn').addEventListener('click', () => {
@@ -304,13 +299,13 @@
 
     NODES[destKey].x = Number(userHouse.x.toFixed(2));
     NODES[destKey].z = Number(userHouse.z.toFixed(2));
-    localStorage.setItem('house_ar_nodes_v4', JSON.stringify(NODES));
+    localStorage.setItem('house_ar_nodes_v5', JSON.stringify(NODES));
 
     statusEl.textContent = 'Saved ' + NODES[destKey].name + '!';
   });
 
   document.getElementById('clear-cal-btn').addEventListener('click', () => {
-    localStorage.removeItem('house_ar_nodes_v4');
+    localStorage.removeItem('house_ar_nodes_v5');
     NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
     statusEl.textContent = 'Cleared saved spots.';
   });
@@ -354,7 +349,6 @@
       await renderer.xr.setSession(session);
       startBtn.style.display = 'none';
 
-      // Set up floor hit-test source for accurate ground plane locking
       try {
         const viewerSpace = await session.requestReferenceSpace('viewer');
         hitTestSource = await session.requestHitTestSource({ space: viewerSpace });
@@ -365,7 +359,7 @@
       isLocked = false;
       xrAnchor = null;
       worldRoot.visible = false;
-      statusEl.textContent = 'Aim at floor at Entrance & tap Towards Entrance!';
+      statusEl.textContent = 'Point at floor & tap Towards Entrance!';
 
       session.addEventListener('end', () => {
         startBtn.style.display = 'block';
@@ -419,7 +413,7 @@
         };
       }
 
-      // Check floor hit-test before locking
+      // Hit-test floor ONLY before user taps "Towards Entrance"
       if (!isLocked && hitTestSource && refSpace) {
         const hitResults = frame.getHitTestResults(hitTestSource);
         if (hitResults.length > 0) {
@@ -432,13 +426,13 @@
         }
       }
 
-      // Handle explicit "Towards Entrance" lock request
+      // Lock ONLY when user explicitly clicked "Towards Entrance"
       if (pendingLockRequest && latestViewerPose) {
         pendingLockRequest = false;
         lockTowardsEntrance(frame);
       }
 
-      // If hardware spatial anchor is active, keep worldRoot bound to ARCore's tracked anchor
+      // Keep worldRoot bound to ARCore's hardware anchor (NEVER moves on its own!)
       if (isLocked && xrAnchor && frame.trackedAnchors && frame.trackedAnchors.has(xrAnchor)) {
         const anchorPose = frame.getPose(xrAnchor.anchorSpace, refSpace);
         if (anchorPose) {
@@ -455,7 +449,7 @@
         const startKey = forceFromMainDoor ? 'main_door' : getNearestNodeKey(userHouse.x, userHouse.z);
         const routeNodes = findPath(startKey, destKey);
 
-        debugEl.textContent = 'Pos: (' + userHouse.x.toFixed(1) + 'm, ' + userHouse.z.toFixed(1) + 'm) | Anchor: ' + (xrAnchor ? 'ARCore' : 'World');
+        debugEl.textContent = 'Pos: (' + userHouse.x.toFixed(1) + 'm, ' + userHouse.z.toFixed(1) + 'm) | Anchor: ' + (xrAnchor ? 'ARCore' : 'Locked');
 
         const poly = [new THREE.Vector3(userHouse.x, 0.03, userHouse.z)];
         const startIdx = (routeNodes.length > 1 && startKey !== destKey) ? 1 : 0;
