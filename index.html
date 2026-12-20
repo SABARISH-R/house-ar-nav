@@ -9,83 +9,86 @@
     body { margin: 0; overflow: hidden; background: #0f172a; color: #fff; }
     #hud {
       position: fixed; top: 0; left: 0; right: 0; z-index: 20;
-      padding: 14px; background: rgba(15, 23, 42, 0.9);
-      display: flex; flex-direction: column; gap: 10px;
+      padding: 12px; background: rgba(15, 23, 42, 0.88);
+      display: flex; flex-direction: column; gap: 8px;
     }
-    .row { display: flex; gap: 8px; align-items: center; }
+    .row { display: flex; gap: 6px; align-items: center; }
     select, button {
-      padding: 10px 12px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600;
+      padding: 9px 10px; border-radius: 8px; border: none; font-size: 13px; font-weight: 600;
     }
     select { flex: 1; background: #1e293b; color: #fff; border: 1px solid #334155; }
     button.secondary { background: #3b82f6; color: #fff; }
-    #status { font-size: 13px; color: #38bdf8; }
+    button.nudge { background: #334155; color: #e2e8f0; padding: 9px 12px; }
+    #status { font-size: 13px; color: #38bdf8; font-weight: 500; }
     #start-ar-btn {
       position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%); z-index: 20;
       padding: 16px 28px; font-size: 16px; border-radius: 999px;
       background: #10b981; color: #052e16; box-shadow: 0 8px 24px rgba(16,185,129,0.4);
     }
   </style>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" integrity="sha512-dLxUelApnYxpLt6K2iomGngnHO83iUvZytA3YjDUCjT0HDOHKXnVYdf3hU4JjM8uEhxf9nD1/ey98U3t2vZ0qQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" integrity="sha512-dLxUelApnYxpLt6K2iomGngnHO83iUvZytA3YjDUCjT0HDOHKXnVYdf3hU4JjM8uEhxf9nD1/ey98U3t2vZ0qQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 </head>
 <body>
 
 <div id="hud">
   <div class="row">
     <select id="dest-select">
-      <option value="hall">Hall (Center)</option>
-      <option value="dining">Dining Room</option>
+      <option value="hall">Hall (Straight Ahead)</option>
+      <option value="dining">Dining Room (Left)</option>
       <option value="front_kitchen">Front Kitchen</option>
       <option value="inner_kitchen">Inner Kitchen</option>
       <option value="mid_bed">Middle Bedroom</option>
       <option value="corner_bed">Corner Bedroom</option>
     </select>
-    <button class="secondary" id="recenter-btn">Reset at Main Door</button>
+    <button class="secondary" id="recenter-btn">Reset Door</button>
   </div>
-  <div id="status">Loading 3D engine...</div>
+  <div class="row">
+    <button class="nudge" id="rot-left">↺ -15°</button>
+    <button class="nudge" id="rot-right">↻ +15°</button>
+    <div id="status" style="flex:1; text-align:right;">Loading 3D engine...</div>
+  </div>
 </div>
 
 <button id="start-ar-btn">START AR</button>
 
 <script>
-window.addEventListener('load', function () {
+(function () {
   const statusEl = document.getElementById('status');
   const startBtn = document.getElementById('start-ar-btn');
 
   if (typeof THREE === 'undefined') {
-    statusEl.textContent = 'Error: Three.js failed to load. Check internet connection.';
+    statusEl.textContent = 'Error: three.min.js missing.';
     return;
   }
 
+  // 1. HOUSE COORDINATES (Meters from Main Door D)
+  // Facing into Hall = -Z (Straight) | Left = -X | Right = +X
   const NODES = {
-    main_door:     { x:  0.00, z:  0.00, name: 'Main Door (Start)' },
-    hall_entry:    { x: -1.20, z: -0.90, name: 'Hall Entry' },
-    hall_center:   { x: -2.40, z: -1.40, name: 'Hall Center' },
-    hall_west:     { x: -3.80, z: -1.40, name: 'Hall West Corridor' },
-    hall_north:    { x: -1.80, z: -2.80, name: 'Hall North Passage' },
-    hall_ne:       { x:  0.30, z: -2.80, name: 'Hall Northeast' },
-    dining_door:   { x: -3.80, z:  0.40, name: 'Dining Opening' },
-    dining:        { x: -3.80, z:  1.80, name: 'Dining Room' },
-    front_kitchen: { x: -6.20, z:  1.80, name: 'Front Kitchen' },
-    inner_kitchen: { x: -5.80, z: -1.50, name: 'Inner Kitchen' },
-    mid_bed:       { x: -1.80, z: -4.20, name: 'Middle Bedroom' },
-    corner_bed:    { x:  0.40, z: -4.20, name: 'Corner Bedroom' },
-    hall:          { x: -2.40, z: -1.40, name: 'Hall Center' }
+    main_door:     { x:  0.00, z:  0.00, name: 'Main Door' },
+    hall_entry:    { x:  0.00, z: -1.20, name: 'Hall Entry' },
+    hall:          { x: -0.60, z: -2.60, name: 'Hall Center' },
+    hall_west:     { x: -2.40, z: -2.20, name: 'Hall West' },
+    hall_north:    { x: -1.20, z: -3.60, name: 'Hall North' },
+    dining_door:   { x: -2.60, z: -0.60, name: 'Dining Opening' },
+    dining:        { x: -3.20, z:  1.20, name: 'Dining Room' },
+    front_kitchen: { x: -5.60, z:  1.20, name: 'Front Kitchen' },
+    inner_kitchen: { x: -5.20, z: -2.20, name: 'Inner Kitchen' },
+    mid_bed:       { x: -1.60, z: -5.00, name: 'Middle Bedroom' },
+    corner_bed:    { x:  0.40, z: -4.80, name: 'Corner Bedroom' }
   };
 
   const EDGES = {
     main_door:     ['hall_entry'],
-    hall_entry:    ['main_door', 'hall_center', 'hall_ne'],
-    hall_center:   ['hall_entry', 'hall_west', 'hall_north', 'hall'],
-    hall:          ['hall_center'],
-    hall_west:     ['hall_center', 'dining_door', 'inner_kitchen'],
+    hall_entry:    ['main_door', 'hall', 'corner_bed'],
+    hall:          ['hall_entry', 'hall_west', 'hall_north'],
+    hall_west:     ['hall', 'dining_door', 'inner_kitchen'],
     dining_door:   ['hall_west', 'dining'],
     dining:        ['dining_door', 'front_kitchen'],
     front_kitchen: ['dining'],
     inner_kitchen: ['hall_west'],
-    hall_north:    ['hall_center', 'mid_bed', 'hall_ne'],
+    hall_north:    ['hall', 'mid_bed'],
     mid_bed:       ['hall_north'],
-    hall_ne:       ['hall_entry', 'hall_north', 'corner_bed'],
-    corner_bed:    ['hall_ne']
+    corner_bed:    ['hall_entry']
   };
 
   function findPath(startKey, goalKey) {
@@ -105,6 +108,7 @@ window.addEventListener('load', function () {
     return [NODES[startKey], NODES[goalKey]];
   }
 
+  // 2. THREE.JS WORLD-LOCKED SCENE
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 50);
 
@@ -123,132 +127,141 @@ window.addEventListener('load', function () {
   const navGroup = new THREE.Group();
   worldRoot.add(navGroup);
 
-  const pointerGeo = new THREE.ConeGeometry(0.12, 0.35, 16);
-  pointerGeo.rotateX(Math.PI / 2);
-  const pointerMat = new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x059669 });
-  const floatingArrow = new THREE.Mesh(pointerGeo, pointerMat);
-  scene.add(floatingArrow);
-
-  const FLOOR_Y = -1.25;
   let currentWaypoints = [];
+  let arrowMeshes = [];
+  let destPin = null;
 
   function buildRouteVisuals() {
     while (navGroup.children.length) navGroup.remove(navGroup.children[0]);
+    arrowMeshes = [];
+
     const destKey = document.getElementById('dest-select').value;
     currentWaypoints = findPath('main_door', destKey);
 
-    for (let i = 0; i < currentWaypoints.length - 1; i++) {
-      const a = new THREE.Vector3(currentWaypoints[i].x, FLOOR_Y, currentWaypoints[i].z);
-      const b = new THREE.Vector3(currentWaypoints[i + 1].x, FLOOR_Y, currentWaypoints[i + 1].z);
-      const dist = a.distanceTo(b);
-      const steps = Math.max(1, Math.floor(dist / 0.6));
+    const arrowShape = new THREE.Shape();
+    arrowShape.moveTo(0, 0.22);
+    arrowShape.lineTo(-0.16, -0.14);
+    arrowShape.lineTo(0, -0.05);
+    arrowShape.lineTo(0.16, -0.14);
+    arrowShape.closePath();
 
-      for (let s = 0; s <= steps; s++) {
+    const arrowGeo = new THREE.ShapeGeometry(arrowShape);
+    arrowGeo.rotateX(-Math.PI / 2);
+
+    for (let i = 0; i < currentWaypoints.length - 1; i++) {
+      const a = new THREE.Vector3(currentWaypoints[i].x, 0.03, currentWaypoints[i].z);
+      const b = new THREE.Vector3(currentWaypoints[i + 1].x, 0.03, currentWaypoints[i + 1].z);
+      const dist = a.distanceTo(b);
+      const steps = Math.max(1, Math.floor(dist / 0.55));
+
+      for (let s = 1; s <= steps; s++) {
         const pos = new THREE.Vector3().lerpVectors(a, b, s / steps);
-        const chevron = new THREE.Mesh(
-          new THREE.ConeGeometry(0.14, 0.3, 3),
-          new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
-        );
-        chevron.rotation.x = Math.PI / 2;
+        const mat = new THREE.MeshBasicMaterial({
+          color: 0x38bdf8,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.9
+        });
+        const chevron = new THREE.Mesh(arrowGeo, mat);
         chevron.position.copy(pos);
-        chevron.lookAt(b.x, FLOOR_Y, b.z);
+        chevron.lookAt(b.x, 0.03, b.z);
+        chevron.userData = { localPos: pos.clone(), segment: i };
         navGroup.add(chevron);
+        arrowMeshes.push(chevron);
       }
     }
 
     const end = currentWaypoints[currentWaypoints.length - 1];
-    const pin = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.25, 0.25, 0.05, 24),
-      new THREE.MeshBasicMaterial({ color: 0x10b981 })
+    destPin = new THREE.Mesh(
+      new THREE.RingGeometry(0.18, 0.32, 32),
+      new THREE.MeshBasicMaterial({ color: 0x10b981, side: THREE.DoubleSide })
     );
-    pin.position.set(end.x, FLOOR_Y, end.z);
-    navGroup.add(pin);
+    destPin.rotation.x = -Math.PI / 2;
+    destPin.position.set(end.x, 0.04, end.z);
+    navGroup.add(destPin);
   }
 
   function recenterAtMainDoor() {
+    const xrCam = renderer.xr.getCamera(camera);
     const camPos = new THREE.Vector3();
     const camQuat = new THREE.Quaternion();
-    camera.getWorldPosition(camPos);
-    camera.getWorldQuaternion(camQuat);
+    xrCam.getWorldPosition(camPos);
+    xrCam.getWorldQuaternion(camQuat);
 
     const euler = new THREE.Euler().setFromQuaternion(camQuat, 'YXZ');
-    worldRoot.position.set(camPos.x, camPos.y, camPos.z);
+    worldRoot.position.set(camPos.x, 0, camPos.z);
     worldRoot.rotation.set(0, euler.y, 0);
 
-    statusEl.textContent = 'Aligned at Main Door! Follow the blue floor arrows.';
+    statusEl.textContent = 'Locked to floor! Walk forward.';
   }
 
   document.getElementById('dest-select').addEventListener('change', buildRouteVisuals);
   document.getElementById('recenter-btn').addEventListener('click', recenterAtMainDoor);
+  document.getElementById('rot-left').addEventListener('click', () => { worldRoot.rotation.y += THREE.MathUtils.degToRad(15); });
+  document.getElementById('rot-right').addEventListener('click', () => { worldRoot.rotation.y -= THREE.MathUtils.degToRad(15); });
 
   if (!navigator.xr) {
-    statusEl.textContent = 'WebXR not supported here. Open in Google Chrome on Android.';
+    statusEl.textContent = 'WebXR not supported.';
     startBtn.style.display = 'none';
     return;
   }
 
   navigator.xr.isSessionSupported('immersive-ar').then((supported) => {
     if (!supported) {
-      statusEl.textContent = 'AR not supported. Update Google Play Services for AR.';
+      statusEl.textContent = 'AR not supported on this browser.';
       startBtn.style.display = 'none';
       return;
     }
-    statusEl.textContent = 'Ready! Stand at Main Door facing Hall & tap START AR.';
+    statusEl.textContent = 'Ready! Stand at Main Door & tap START AR.';
   });
 
   startBtn.addEventListener('click', async () => {
     try {
       const session = await navigator.xr.requestSession('immersive-ar', {
+        requiredFeatures: ['local-floor'],
         optionalFeatures: ['dom-overlay'],
         domOverlay: { root: document.getElementById('hud') }
       });
-      renderer.xr.setReferenceSpaceType('local');
+      renderer.xr.setReferenceSpaceType('local-floor');
       await renderer.xr.setSession(session);
       startBtn.style.display = 'none';
       buildRouteVisuals();
-      setTimeout(recenterAtMainDoor, 400);
+      setTimeout(recenterAtMainDoor, 500);
 
       session.addEventListener('end', () => {
         startBtn.style.display = 'block';
-        statusEl.textContent = 'AR session ended. Tap START AR to restart.';
+        statusEl.textContent = 'AR ended. Tap START AR.';
       });
     } catch (err) {
-      statusEl.textContent = 'AR Start Error: ' + err.message;
+      statusEl.textContent = 'AR Error: ' + err.message;
     }
   });
 
+  const clock = new THREE.Clock();
   renderer.setAnimationLoop(() => {
+    const t = clock.getElapsedTime();
+
     if (renderer.xr.isPresenting && currentWaypoints.length > 0) {
+      const xrCam = renderer.xr.getCamera(camera);
       const userWorld = new THREE.Vector3();
-      camera.getWorldPosition(userWorld);
+      xrCam.getWorldPosition(userWorld);
+
       const userHouse = worldRoot.worldToLocal(userWorld.clone());
 
-      let target = currentWaypoints[currentWaypoints.length - 1];
-      for (let i = 0; i < currentWaypoints.length - 1; i++) {
-        const wp = new THREE.Vector3(currentWaypoints[i].x, 0, currentWaypoints[i].z);
-        const dist = Math.hypot(userHouse.x - wp.x, userHouse.z - wp.z);
-        if (dist > 0.7) { target = currentWaypoints[i]; break; }
+      arrowMeshes.forEach((arrow, idx) => {
+        const distToUser = Math.hypot(userHouse.x - arrow.userData.localPos.x, userHouse.z - arrow.userData.localPos.z);
+        if (distToUser < 0.65) {
+          arrow.visible = false;
+        } else {
+          arrow.visible = true;
+          const pulse = 0.5 + 0.5 * Math.sin(t * 5 - idx * 0.8);
+          arrow.material.opacity = 0.35 + 0.65 * pulse;
+          arrow.scale.setScalar(0.85 + 0.25 * pulse);
+        }
+      });
+
+      if (destPin) {
+        destPin.scale.setScalar(1 + 0.15 * Math.sin(t * 4));
       }
 
       const finalDest = currentWaypoints[currentWaypoints.length - 1];
-      const remDist = Math.hypot(userHouse.x - finalDest.x, userHouse.z - finalDest.z);
-
-      const forward = new THREE.Vector3(0, 0, -1.2).applyQuaternion(camera.quaternion);
-      floatingArrow.position.copy(userWorld).add(forward);
-      floatingArrow.position.y -= 0.25;
-
-      const targetWorld = worldRoot.localToWorld(new THREE.Vector3(target.x, userHouse.y - 0.25, target.z));
-      floatingArrow.lookAt(targetWorld);
-
-      if (remDist < 0.9) {
-        statusEl.textContent = 'Arrived at ' + finalDest.name + '!';
-      } else {
-        statusEl.textContent = 'To ' + finalDest.name + ': ' + remDist.toFixed(1) + ' m remaining';
-      }
-    }
-    renderer.render(scene, camera);
-  });
-});
-</script>
-</body>
-</html>
