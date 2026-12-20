@@ -20,8 +20,14 @@
     button.primary { background: #10b981; color: #052e16; }
     button.save { background: #f59e0b; color: #1e1b4b; }
     button.nudge { background: #334155; color: #e2e8f0; padding: 8px 10px; }
-    #status { font-size: 12px; color: #38bdf8; font-weight: 600; text-align: right; }
+    #status { font-size: 13px; color: #38bdf8; font-weight: 700; text-align: right; }
     #debug { font-size: 11px; color: #94a3b8; font-family: monospace; }
+    #arrival-banner {
+      position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 30;
+      background: rgba(16, 185, 129, 0.95); color: #052e16; padding: 18px 28px;
+      border-radius: 16px; font-size: 20px; font-weight: 800; text-align: center;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.5); display: none;
+    }
     #start-ar-btn {
       position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%); z-index: 20;
       padding: 16px 28px; font-size: 16px; border-radius: 999px;
@@ -53,15 +59,17 @@
     <button class="nudge" id="clear-cal-btn">Clear Saved</button>
     <div id="status" style="flex:1;">Loading 3D engine...</div>
   </div>
-  <div id="debug">Pos: (0.0m, 0.0m) | Anchor: Waiting</div>
+  <div id="debug">Pos: (0.0m, 0.0m) | Path: Waiting</div>
 </div>
 
+<div id="arrival-banner">YOU HAVE REACHED!</div>
 <button id="start-ar-btn">START AR</button>
 
 <script>
 (function () {
   const statusEl = document.getElementById('status');
   const debugEl = document.getElementById('debug');
+  const arrivalBanner = document.getElementById('arrival-banner');
   const startBtn = document.getElementById('start-ar-btn');
 
   if (typeof THREE === 'undefined') {
@@ -84,7 +92,7 @@
   };
 
   let NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
-  const saved = localStorage.getItem('house_ar_nodes_v5');
+  const saved = localStorage.getItem('house_ar_nodes_v6');
   if (saved) {
     try { Object.assign(NODES, JSON.parse(saved)); } catch (e) {}
   }
@@ -151,7 +159,11 @@
   worldRoot.visible = false;
   scene.add(worldRoot);
 
-  // Permanent Red Anchor Ring at Main Door (0, 0)
+  // Group holding the FIXED route arrows (never recalculated unless destination or entrance changes!)
+  const fixedRouteGroup = new THREE.Group();
+  worldRoot.add(fixedRouteGroup);
+
+  // Red Origin Ring at Main Door (0, 0)
   const doorOriginMarker = new THREE.Mesh(
     new THREE.RingGeometry(0.15, 0.25, 24),
     new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide })
@@ -160,59 +172,47 @@
   doorOriginMarker.position.set(0, 0.02, 0);
   worldRoot.add(doorOriginMarker);
 
-  // 3D Floor Chevron pointing strictly along +Z
-  function createFloorChevronGeometry() {
+  // 3D Waist/Chest-Level Chevron Geometry (Y = 0.85m so user sees it naturally without staring at feet!)
+  const ARROW_HEIGHT = 0.85;
+  const ARROW_SPACING = 0.55;
+  const VISIBLE_AHEAD_DIST = 2.6; // Only reveal arrows up to 2.6m ahead of user's progress
+
+  function create3DArrowGeometry() {
     const geom = new THREE.BufferGeometry();
     const vertices = new Float32Array([
-       0.00, 0.0,  0.24,
-      -0.18, 0.0, -0.14,
-       0.00, 0.0, -0.04,
+       0.00,  0.00,  0.24,  // Tip (+Z)
+      -0.18,  0.00, -0.14,  // Left wing
+       0.00,  0.05, -0.04,  // Center ridge
 
-       0.00, 0.0,  0.24,
-       0.00, 0.0, -0.04,
-       0.18, 0.0, -0.14
+       0.00,  0.00,  0.24,  // Tip (+Z)
+       0.00,  0.05, -0.04,  // Center ridge
+       0.18,  0.00, -0.14   // Right wing
     ]);
     geom.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
     geom.computeVertexNormals();
     return geom;
   }
 
-  const POOL_SIZE = 5;
-  const ARROW_SPACING = 0.55;
-  const arrowGeo = createFloorChevronGeometry();
-  const arrowPool = [];
-
-  for (let i = 0; i < POOL_SIZE; i++) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.95
-    });
-    const mesh = new THREE.Mesh(arrowGeo, mat);
-    mesh.visible = false;
-    worldRoot.add(mesh);
-    arrowPool.push(mesh);
-  }
+  const arrowGeo = create3DArrowGeometry();
 
   // Destination Ring + Vertical Beacon
   const destGroup = new THREE.Group();
   const destRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.22, 0.38, 32),
+    new THREE.RingGeometry(0.24, 0.42, 32),
     new THREE.MeshBasicMaterial({ color: 0x10b981, side: THREE.DoubleSide })
   );
   destRing.rotation.x = -Math.PI / 2;
   const destBeacon = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.04, 0.04, 1.2, 16),
-    new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.5 })
+    new THREE.CylinderGeometry(0.05, 0.05, 1.5, 16),
+    new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.65 })
   );
-  destBeacon.position.y = 0.6;
+  destBeacon.position.y = 0.75;
   destGroup.add(destRing);
   destGroup.add(destBeacon);
   destGroup.visible = false;
   worldRoot.add(destGroup);
 
-  // Yellow reticle shown ONLY before locking
+  // Reticle shown BEFORE locking
   const reticle = new THREE.Mesh(
     new THREE.RingGeometry(0.14, 0.22, 24),
     new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide })
@@ -222,14 +222,18 @@
   scene.add(reticle);
 
   let isLocked = false;
-  let forceFromMainDoor = false;
   let xrAnchor = null;
   let hitTestSource = null;
   let latestHitPose = null;
   let latestViewerPose = null;
   let pendingLockRequest = false;
 
-  // Compute pure horizontal yaw from camera look direction
+  // Fixed route state (computed ONCE per destination selection, NEVER shifts when user turns!)
+  let fixedPolyline = [];       // Array of THREE.Vector3 in worldRoot local space
+  let fixedArrows = [];         // Array of { mesh, distFromStart, pos }
+  let totalRouteLength = 0;
+  let maxProgressDist = 0;      // Monotonic progress along the fixed path
+
   function getHorizontalYaw(quat) {
     const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(quat);
     forward.y = 0;
@@ -241,7 +245,130 @@
     return Math.atan2(-forward.x, -forward.z);
   }
 
-  // Called ONLY when user explicitly taps "Towards Entrance"
+  // Build & Freeze the entire path and all arrow positions/orientations ONCE
+  function buildFixedRoute(startPosLocal, useMainDoorStart) {
+    while (fixedRouteGroup.children.length) {
+      fixedRouteGroup.remove(fixedRouteGroup.children[0]);
+    }
+    fixedArrows = [];
+    fixedPolyline = [];
+    totalRouteLength = 0;
+    maxProgressDist = 0;
+    arrivalBanner.style.display = 'none';
+
+    const destKey = document.getElementById('dest-select').value;
+    const startKey = useMainDoorStart ? 'main_door' : getNearestNodeKey(startPosLocal.x, startPosLocal.z);
+    const routeNodes = findPath(startKey, destKey);
+
+    // Start polyline from exact standing spot (or Main Door if just locked)
+    const originPt = useMainDoorStart
+      ? new THREE.Vector3(0, ARROW_HEIGHT, 0)
+      : new THREE.Vector3(startPosLocal.x, ARROW_HEIGHT, startPosLocal.z);
+    fixedPolyline.push(originPt);
+
+    const startIdx = (routeNodes.length > 1 && startKey !== destKey) ? 1 : 0;
+    for (let i = startIdx; i < routeNodes.length; i++) {
+      fixedPolyline.push(new THREE.Vector3(routeNodes[i].x, ARROW_HEIGHT, routeNodes[i].z));
+    }
+
+    worldRoot.updateMatrixWorld(true);
+
+    // Place fixed arrows every 0.55m along the frozen polyline
+    let distAccum = 0;
+    let nextArrowDist = 0.45;
+
+    for (let i = 0; i < fixedPolyline.length - 1; i++) {
+      const a = fixedPolyline[i];
+      const b = fixedPolyline[i + 1];
+      const segLen = a.distanceTo(b);
+      if (segLen < 0.01) continue;
+
+      while (distAccum + segLen >= nextArrowDist) {
+        const t = (nextArrowDist - distAccum) / segLen;
+        const pos = new THREE.Vector3().lerpVectors(a, b, t);
+
+        const mat = new THREE.MeshBasicMaterial({
+          color: 0x38bdf8,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.95
+        });
+        const mesh = new THREE.Mesh(arrowGeo, mat);
+        mesh.position.copy(pos);
+
+        // Lock arrow's rotation in world space pointing strictly along segment a -> b
+        const worldTarget = worldRoot.localToWorld(new THREE.Vector3(b.x, ARROW_HEIGHT, b.z));
+        mesh.lookAt(worldTarget);
+        mesh.visible = false; // Revealed progressively as user walks!
+
+        fixedRouteGroup.add(mesh);
+        fixedArrows.push({
+          mesh: mesh,
+          distFromStart: nextArrowDist,
+          pos: pos.clone(),
+          lookTarget: b.clone()
+        });
+
+        nextArrowDist += ARROW_SPACING;
+      }
+      distAccum += segLen;
+    }
+
+    totalRouteLength = distAccum;
+
+    // Position Destination Ring + Vertical Beacon at the exact destination coordinate
+    const finalNode = NODES[destKey];
+    destGroup.visible = true;
+    destGroup.position.set(finalNode.x, 0.02, finalNode.z);
+  }
+
+  // Re-orient all existing fixed arrows if user taps -15 / +15 degree nudge
+  function refreshFixedArrowOrientations() {
+    worldRoot.updateMatrixWorld(true);
+    for (let i = 0; i < fixedArrows.length; i++) {
+      const item = fixedArrows[i];
+      const worldTarget = worldRoot.localToWorld(new THREE.Vector3(item.lookTarget.x, ARROW_HEIGHT, item.lookTarget.z));
+      item.mesh.lookAt(worldTarget);
+    }
+  }
+
+  // Project user's current position onto the frozen polyline to measure exact progress
+  function getProgressAlongFixedPath(ux, uz) {
+    if (fixedPolyline.length < 2) return { progress: 0, perpDist: 0 };
+
+    let bestProgress = 0;
+    let minSqDist = Infinity;
+    let accum = 0;
+
+    for (let i = 0; i < fixedPolyline.length - 1; i++) {
+      const ax = fixedPolyline[i].x;
+      const az = fixedPolyline[i].z;
+      const bx = fixedPolyline[i + 1].x;
+      const bz = fixedPolyline[i + 1].z;
+
+      const vx = bx - ax;
+      const vz = bz - az;
+      const lenSq = vx * vx + vz * vz;
+      let t = 0;
+      if (lenSq > 0.00001) {
+        t = ((ux - ax) * vx + (uz - az) * vz) / lenSq;
+        t = Math.max(0, Math.min(1, t));
+      }
+
+      const projX = ax + t * vx;
+      const projZ = az + t * vz;
+      const sqDist = (ux - projX) * (ux - projX) + (uz - projZ) * (uz - projZ);
+
+      if (sqDist < minSqDist) {
+        minSqDist = sqDist;
+        bestProgress = accum + t * Math.sqrt(lenSq);
+      }
+      accum += Math.sqrt(lenSq);
+    }
+
+    return { progress: bestProgress, perpDist: Math.sqrt(minSqDist) };
+  }
+
   async function lockTowardsEntrance(frame) {
     if (!latestViewerPose) {
       statusEl.textContent = 'Move phone slowly over floor first!';
@@ -251,7 +378,6 @@
     const yaw = getHorizontalYaw(latestViewerPose.quat);
     const lockQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0, 'YXZ'));
 
-    // Lock exactly on the floor plane hit-test point (or beneath camera)
     const lockPos = latestHitPose
       ? new THREE.Vector3(latestHitPose.x, latestHitPose.y, latestHitPose.z)
       : new THREE.Vector3(latestViewerPose.pos.x, 0, latestViewerPose.pos.z);
@@ -261,7 +387,6 @@
       xrAnchor = null;
     }
 
-    // Create native ARCore hardware spatial anchor
     if (frame && frame.createAnchor) {
       try {
         const anchorTransform = new XRRigidTransform(
@@ -282,13 +407,20 @@
     reticle.visible = false;
 
     isLocked = true;
-    forceFromMainDoor = true;
-    statusEl.textContent = 'Entrance locked! Walk forward.';
+    buildFixedRoute(new THREE.Vector3(0, 0, 0), true);
+    statusEl.textContent = 'Entrance locked! Follow arrows.';
   }
 
   document.getElementById('lock-entrance-btn').addEventListener('click', () => {
     pendingLockRequest = true;
     statusEl.textContent = 'Locking entrance...';
+  });
+
+  document.getElementById('dest-select').addEventListener('change', () => {
+    if (!isLocked || !latestViewerPose) return;
+    worldRoot.updateMatrixWorld(true);
+    const userHouse = worldRoot.worldToLocal(latestViewerPose.pos.clone());
+    buildFixedRoute(userHouse, false);
   });
 
   document.getElementById('calibrate-btn').addEventListener('click', () => {
@@ -299,28 +431,25 @@
 
     NODES[destKey].x = Number(userHouse.x.toFixed(2));
     NODES[destKey].z = Number(userHouse.z.toFixed(2));
-    localStorage.setItem('house_ar_nodes_v5', JSON.stringify(NODES));
+    localStorage.setItem('house_ar_nodes_v6', JSON.stringify(NODES));
 
+    buildFixedRoute(userHouse, false);
     statusEl.textContent = 'Saved ' + NODES[destKey].name + '!';
   });
 
   document.getElementById('clear-cal-btn').addEventListener('click', () => {
-    localStorage.removeItem('house_ar_nodes_v5');
+    localStorage.removeItem('house_ar_nodes_v6');
     NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
     statusEl.textContent = 'Cleared saved spots.';
   });
 
-  document.getElementById('dest-select').addEventListener('change', () => {
-    forceFromMainDoor = false;
-  });
-
   document.getElementById('rot-left').addEventListener('click', () => {
     worldRoot.rotation.y += THREE.MathUtils.degToRad(15);
-    worldRoot.updateMatrixWorld(true);
+    refreshFixedArrowOrientations();
   });
   document.getElementById('rot-right').addEventListener('click', () => {
     worldRoot.rotation.y -= THREE.MathUtils.degToRad(15);
-    worldRoot.updateMatrixWorld(true);
+    refreshFixedArrowOrientations();
   });
 
   if (!navigator.xr) {
@@ -359,6 +488,7 @@
       isLocked = false;
       xrAnchor = null;
       worldRoot.visible = false;
+      arrivalBanner.style.display = 'none';
       statusEl.textContent = 'Point at floor & tap Towards Entrance!';
 
       session.addEventListener('end', () => {
@@ -366,35 +496,13 @@
         isLocked = false;
         xrAnchor = null;
         hitTestSource = null;
+        arrivalBanner.style.display = 'none';
         statusEl.textContent = 'AR ended. Tap START AR.';
       });
     } catch (err) {
       statusEl.textContent = 'AR Error - ' + err.message;
     }
   });
-
-  function getPointsAlongPath(pts, startOffset, count, spacing) {
-    const results = [];
-    let distAccum = 0;
-    let nextTargetDist = startOffset;
-
-    for (let i = 0; i < pts.length - 1; i++) {
-      const a = pts[i];
-      const b = pts[i + 1];
-      const segLen = a.distanceTo(b);
-      if (segLen < 0.01) continue;
-
-      while (distAccum + segLen >= nextTargetDist && results.length < count) {
-        const t = (nextTargetDist - distAccum) / segLen;
-        const pos = new THREE.Vector3().lerpVectors(a, b, t);
-        results.push({ pos: pos, lookTarget: b.clone() });
-        nextTargetDist += spacing;
-      }
-      distAccum += segLen;
-      if (results.length >= count) break;
-    }
-    return results;
-  }
 
   const clock = new THREE.Clock();
   renderer.setAnimationLoop((timestamp, frame) => {
@@ -413,7 +521,6 @@
         };
       }
 
-      // Hit-test floor ONLY before user taps "Towards Entrance"
       if (!isLocked && hitTestSource && refSpace) {
         const hitResults = frame.getHitTestResults(hitTestSource);
         if (hitResults.length > 0) {
@@ -426,13 +533,11 @@
         }
       }
 
-      // Lock ONLY when user explicitly clicked "Towards Entrance"
       if (pendingLockRequest && latestViewerPose) {
         pendingLockRequest = false;
         lockTowardsEntrance(frame);
       }
 
-      // Keep worldRoot bound to ARCore's hardware anchor (NEVER moves on its own!)
       if (isLocked && xrAnchor && frame.trackedAnchors && frame.trackedAnchors.has(xrAnchor)) {
         const anchorPose = frame.getPose(xrAnchor.anchorSpace, refSpace);
         if (anchorPose) {
@@ -445,51 +550,46 @@
         worldRoot.updateMatrixWorld(true);
         const userHouse = worldRoot.worldToLocal(latestViewerPose.pos.clone());
 
+        // Measure user's progress along the FROZEN route (arrows NEVER move or rotate!)
+        const prog = getProgressAlongFixedPath(userHouse.x, userHouse.z);
+        if (prog.progress > maxProgressDist) {
+          maxProgressDist = prog.progress;
+        }
+
         const destKey = document.getElementById('dest-select').value;
-        const startKey = forceFromMainDoor ? 'main_door' : getNearestNodeKey(userHouse.x, userHouse.z);
-        const routeNodes = findPath(startKey, destKey);
+        const finalNode = NODES[destKey];
+        const directDistToEnd = Math.hypot(userHouse.x - finalNode.x, userHouse.z - finalNode.z);
+        const remDist = Math.max(0, totalRouteLength - maxProgressDist);
 
-        debugEl.textContent = 'Pos: (' + userHouse.x.toFixed(1) + 'm, ' + userHouse.z.toFixed(1) + 'm) | Anchor: ' + (xrAnchor ? 'ARCore' : 'Locked');
+        // Arrival threshold: 1.15m so user doesn't have to walk past the beacon
+        const hasArrived = (directDistToEnd <= 1.15 || remDist <= 0.65);
 
-        const poly = [new THREE.Vector3(userHouse.x, 0.03, userHouse.z)];
-        const startIdx = (routeNodes.length > 1 && startKey !== destKey) ? 1 : 0;
-        for (let i = startIdx; i < routeNodes.length; i++) {
-          poly.push(new THREE.Vector3(routeNodes[i].x, 0.03, routeNodes[i].z));
-        }
+        // Progressively reveal ONLY arrows ahead of user's current progress up to 2.6m ahead
+        for (let i = 0; i < fixedArrows.length; i++) {
+          const arrowObj = fixedArrows[i];
+          const aheadBy = arrowObj.distFromStart - maxProgressDist;
 
-        let totalRemDist = 0;
-        for (let i = 0; i < poly.length - 1; i++) {
-          totalRemDist += poly[i].distanceTo(poly[i + 1]);
-        }
-
-        const aheadSamples = getPointsAlongPath(poly, 0.65, POOL_SIZE, ARROW_SPACING);
-        for (let i = 0; i < POOL_SIZE; i++) {
-          if (i < aheadSamples.length && totalRemDist > 0.75) {
-            const sample = aheadSamples[i];
-            arrowPool[i].visible = true;
-            arrowPool[i].position.copy(sample.pos);
-
-            const worldTarget = worldRoot.localToWorld(new THREE.Vector3(sample.lookTarget.x, 0.03, sample.lookTarget.z));
-            arrowPool[i].lookAt(worldTarget);
-
+          if (!hasArrived && aheadBy > 0.15 && aheadBy <= VISIBLE_AHEAD_DIST) {
+            arrowObj.mesh.visible = true;
             const pulse = 0.5 + 0.5 * Math.sin(t * 6 - i * 0.9);
-            arrowPool[i].material.opacity = 0.4 + 0.6 * pulse;
+            arrowObj.mesh.material.opacity = 0.45 + 0.55 * pulse;
           } else {
-            arrowPool[i].visible = false;
+            arrowObj.mesh.visible = false;
           }
         }
 
-        const finalNode = NODES[destKey];
-        destGroup.visible = true;
-        destGroup.position.set(finalNode.x, 0.03, finalNode.z);
         destRing.scale.setScalar(1 + 0.15 * Math.sin(t * 4));
+        debugEl.textContent = 'Pos: (' + userHouse.x.toFixed(1) + 'm, ' + userHouse.z.toFixed(1) + 'm) | Walked: ' + maxProgressDist.toFixed(1) + '/' + totalRouteLength.toFixed(1) + 'm';
 
-        if (totalRemDist <= 0.75) {
+        if (hasArrived) {
           statusEl.textContent = 'ARRIVED: ' + finalNode.name;
           destRing.material.color.setHex(0x22c55e);
+          arrivalBanner.textContent = 'YOU HAVE REACHED ' + finalNode.name.toUpperCase() + '!';
+          arrivalBanner.style.display = 'block';
         } else {
-          statusEl.textContent = finalNode.name + ' (' + totalRemDist.toFixed(1) + ' m)';
+          statusEl.textContent = finalNode.name + ' (' + Math.min(remDist, directDistToEnd).toFixed(1) + ' m)';
           destRing.material.color.setHex(0x10b981);
+          arrivalBanner.style.display = 'none';
         }
       }
     }
