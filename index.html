@@ -25,7 +25,6 @@
       background: #10b981; color: #052e16; box-shadow: 0 8px 24px rgba(16,185,129,0.4);
     }
   </style>
-  <script src="https://jsdelivr.net"></script>
 </head>
 <body>
 
@@ -47,14 +46,25 @@
 <button id="start-ar-btn">START AR</button>
 
 <script>
-window.addEventListener('load', function () {
-  const statusEl = document.getElementById('status');
-  const startBtn = document.getElementById('start-ar-btn');
-
-  if (typeof THREE === 'undefined') {
-    statusEl.textContent = 'Error: Three.js blocked or offline. Refresh page.';
+// Dynamic loader with dual CDN fallback
+function loadThree(urls, callback) {
+  if (!urls.length) {
+    document.getElementById('status').textContent = 'Error: Could not download Three.js from CDNs.';
     return;
   }
+  const s = document.createElement('script');
+  s.src = urls[0];
+  s.onload = callback;
+  s.onerror = () => loadThree(urls.slice(1), callback);
+  document.head.appendChild(s);
+}
+
+const cdn1 = 'https://' + 'https://cloudflare.com';
+const cdn2 = 'https://' + 'cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js';
+
+loadThree([cdn1, cdn2], function () {
+  const statusEl = document.getElementById('status');
+  const startBtn = document.getElementById('start-ar-btn');
 
   // 1. HOUSE WAYPOINT GRAPH (Meters relative to Main Door D)
   // Forward into Hall = -Z | Left = -X | Right = +X
@@ -242,16 +252,3 @@ window.addEventListener('load', function () {
       floatingArrow.position.copy(userWorld).add(forward);
       floatingArrow.position.y -= 0.25;
 
-      const targetWorld = worldRoot.localToWorld(new THREE.Vector3(target.x, userHouse.y - 0.25, target.z));
-      floatingArrow.lookAt(targetWorld);
-
-      statusEl.textContent = remDist < 0.9
-        ? `Arrived at ${finalDest.name}!`
-        : `To ${finalDest.name}: ${remDist.toFixed(1)} m remaining`;
-    }
-    renderer.render(scene, camera);
-  });
-});
-</script>
-</body>
-</html>
