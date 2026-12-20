@@ -9,17 +9,18 @@
     body { margin: 0; overflow: hidden; background: #0f172a; color: #fff; }
     #hud {
       position: fixed; top: 0; left: 0; right: 0; z-index: 20;
-      padding: 12px; background: rgba(15, 23, 42, 0.88);
-      display: flex; flex-direction: column; gap: 8px;
+      padding: 10px; background: rgba(15, 23, 42, 0.9);
+      display: flex; flex-direction: column; gap: 7px;
     }
     .row { display: flex; gap: 6px; align-items: center; }
     select, button {
-      padding: 9px 10px; border-radius: 8px; border: none; font-size: 13px; font-weight: 600;
+      padding: 8px 10px; border-radius: 8px; border: none; font-size: 12px; font-weight: 600;
     }
     select { flex: 1; background: #1e293b; color: #fff; border: 1px solid #334155; }
-    button.secondary { background: #3b82f6; color: #fff; }
-    button.nudge { background: #334155; color: #e2e8f0; padding: 9px 12px; }
-    #status { font-size: 13px; color: #38bdf8; font-weight: 500; }
+    button.primary { background: #3b82f6; color: #fff; }
+    button.save { background: #f59e0b; color: #1e1b4b; }
+    button.nudge { background: #334155; color: #e2e8f0; padding: 8px 10px; }
+    #status { font-size: 13px; color: #38bdf8; font-weight: 600; text-align: center; }
     #start-ar-btn {
       position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%); z-index: 20;
       padding: 16px 28px; font-size: 16px; border-radius: 999px;
@@ -33,18 +34,21 @@
 <div id="hud">
   <div class="row">
     <select id="dest-select">
-      <option value="hall">Hall (Straight Ahead)</option>
-      <option value="dining">Dining Room (Left)</option>
+      <option value="main_door">Main Door (Exit)</option>
+      <option value="hall">Hall (Center)</option>
+      <option value="dining">Dining Room</option>
       <option value="front_kitchen">Front Kitchen</option>
       <option value="inner_kitchen">Inner Kitchen</option>
       <option value="mid_bed">Middle Bedroom</option>
       <option value="corner_bed">Corner Bedroom</option>
     </select>
-    <button class="secondary" id="recenter-btn">Reset Door</button>
+    <button class="primary" id="recenter-btn">Reset Door</button>
+    <button class="save" id="calibrate-btn">Save Spot Here</button>
   </div>
   <div class="row">
     <button class="nudge" id="rot-left">↺ -15°</button>
     <button class="nudge" id="rot-right">↻ +15°</button>
+    <button class="nudge" id="clear-cal-btn">Clear Saved</button>
     <div id="status" style="flex:1; text-align:right;">Loading 3D engine...</div>
   </div>
 </div>
@@ -57,13 +61,11 @@
   const startBtn = document.getElementById('start-ar-btn');
 
   if (typeof THREE === 'undefined') {
-    statusEl.textContent = 'Error: three.min.js missing.';
+    statusEl.textContent = 'Error - three.min.js missing.';
     return;
   }
 
-  // 1. HOUSE COORDINATES (Meters from Main Door D)
-  // Facing into Hall = -Z (Straight) | Left = -X | Right = +X
-  const NODES = {
+  const DEFAULT_NODES = {
     main_door:     { x:  0.00, z:  0.00, name: 'Main Door' },
     hall_entry:    { x:  0.00, z: -1.20, name: 'Hall Entry' },
     hall:          { x: -0.60, z: -2.60, name: 'Hall Center' },
@@ -76,6 +78,12 @@
     mid_bed:       { x: -1.60, z: -5.00, name: 'Middle Bedroom' },
     corner_bed:    { x:  0.40, z: -4.80, name: 'Corner Bedroom' }
   };
+
+  let NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
+  const saved = localStorage.getItem('house_ar_nodes_v1');
+  if (saved) {
+    try { Object.assign(NODES, JSON.parse(saved)); } catch (e) {}
+  }
 
   const EDGES = {
     main_door:     ['hall_entry'],
@@ -91,6 +99,21 @@
     corner_bed:    ['hall_entry']
   };
 
+  function getNearestNodeKey(ux, uz) {
+    let bestKey = 'main_door';
+    let bestDist = Infinity;
+    const keys = Object.keys(NODES);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const d = Math.hypot(ux - NODES[k].x, uz - NODES[k].z);
+      if (d < bestDist) {
+        bestDist = d;
+        bestKey = k;
+      }
+    }
+    return bestKey;
+  }
+
   function findPath(startKey, goalKey) {
     const queue = [[startKey]];
     const visited = new Set([startKey]);
@@ -98,7 +121,9 @@
       const path = queue.shift();
       const node = path[path.length - 1];
       if (node === goalKey) return path.map(k => NODES[k]);
-      for (const neighbor of (EDGES[node] || [])) {
+      const neighbors = EDGES[node] || [];
+      for (let i = 0; i < neighbors.length; i++) {
+        const neighbor = neighbors[i];
         if (!visited.has(neighbor)) {
           visited.add(neighbor);
           queue.push([...path, neighbor]);
@@ -108,7 +133,6 @@
     return [NODES[startKey], NODES[goalKey]];
   }
 
-  // 2. THREE.JS WORLD-LOCKED SCENE
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 50);
 
@@ -118,68 +142,51 @@
   renderer.xr.enabled = true;
   document.body.appendChild(renderer.domElement);
 
-  const light = new THREE.HemisphereLight(0xffffff, 0x444444, 1.5);
-  scene.add(light);
-
   const worldRoot = new THREE.Group();
   scene.add(worldRoot);
 
-  const navGroup = new THREE.Group();
-  worldRoot.add(navGroup);
+  const POOL_SIZE = 5;
+  const ARROW_SPACING = 0.55;
+  const arrowShape = new THREE.Shape();
+  arrowShape.moveTo(0, 0.22);
+  arrowShape.lineTo(-0.16, -0.14);
+  arrowShape.lineTo(0, -0.05);
+  arrowShape.lineTo(0.16, -0.14);
+  arrowShape.closePath();
+  const arrowGeo = new THREE.ShapeGeometry(arrowShape);
+  arrowGeo.rotateX(-Math.PI / 2);
 
-  let currentWaypoints = [];
-  let arrowMeshes = [];
-  let destPin = null;
-
-  function buildRouteVisuals() {
-    while (navGroup.children.length) navGroup.remove(navGroup.children[0]);
-    arrowMeshes = [];
-
-    const destKey = document.getElementById('dest-select').value;
-    currentWaypoints = findPath('main_door', destKey);
-
-    const arrowShape = new THREE.Shape();
-    arrowShape.moveTo(0, 0.22);
-    arrowShape.lineTo(-0.16, -0.14);
-    arrowShape.lineTo(0, -0.05);
-    arrowShape.lineTo(0.16, -0.14);
-    arrowShape.closePath();
-
-    const arrowGeo = new THREE.ShapeGeometry(arrowShape);
-    arrowGeo.rotateX(-Math.PI / 2);
-
-    for (let i = 0; i < currentWaypoints.length - 1; i++) {
-      const a = new THREE.Vector3(currentWaypoints[i].x, 0.03, currentWaypoints[i].z);
-      const b = new THREE.Vector3(currentWaypoints[i + 1].x, 0.03, currentWaypoints[i + 1].z);
-      const dist = a.distanceTo(b);
-      const steps = Math.max(1, Math.floor(dist / 0.55));
-
-      for (let s = 1; s <= steps; s++) {
-        const pos = new THREE.Vector3().lerpVectors(a, b, s / steps);
-        const mat = new THREE.MeshBasicMaterial({
-          color: 0x38bdf8,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.9
-        });
-        const chevron = new THREE.Mesh(arrowGeo, mat);
-        chevron.position.copy(pos);
-        chevron.lookAt(b.x, 0.03, b.z);
-        chevron.userData = { localPos: pos.clone(), segment: i };
-        navGroup.add(chevron);
-        arrowMeshes.push(chevron);
-      }
-    }
-
-    const end = currentWaypoints[currentWaypoints.length - 1];
-    destPin = new THREE.Mesh(
-      new THREE.RingGeometry(0.18, 0.32, 32),
-      new THREE.MeshBasicMaterial({ color: 0x10b981, side: THREE.DoubleSide })
-    );
-    destPin.rotation.x = -Math.PI / 2;
-    destPin.position.set(end.x, 0.04, end.z);
-    navGroup.add(destPin);
+  const arrowPool = [];
+  for (let i = 0; i < POOL_SIZE; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.95
+    });
+    const mesh = new THREE.Mesh(arrowGeo, mat);
+    mesh.visible = false;
+    worldRoot.add(mesh);
+    arrowPool.push(mesh);
   }
+
+  const destGroup = new THREE.Group();
+  const destRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.22, 0.38, 32),
+    new THREE.MeshBasicMaterial({ color: 0x10b981, side: THREE.DoubleSide })
+  );
+  destRing.rotation.x = -Math.PI / 2;
+  const destBeacon = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.04, 0.04, 1.2, 16),
+    new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.5 })
+  );
+  destBeacon.position.y = 0.6;
+  destGroup.add(destRing);
+  destGroup.add(destBeacon);
+  destGroup.visible = false;
+  worldRoot.add(destGroup);
+
+  let forceFromMainDoor = false;
 
   function recenterAtMainDoor() {
     const xrCam = renderer.xr.getCamera(camera);
@@ -191,11 +198,35 @@
     const euler = new THREE.Euler().setFromQuaternion(camQuat, 'YXZ');
     worldRoot.position.set(camPos.x, 0, camPos.z);
     worldRoot.rotation.set(0, euler.y, 0);
+    forceFromMainDoor = true;
 
-    statusEl.textContent = 'Locked to floor! Walk forward.';
+    statusEl.textContent = 'Main Door set! Walk forward.';
   }
 
-  document.getElementById('dest-select').addEventListener('change', buildRouteVisuals);
+  document.getElementById('calibrate-btn').addEventListener('click', () => {
+    if (!renderer.xr.isPresenting) return;
+    const destKey = document.getElementById('dest-select').value;
+    const xrCam = renderer.xr.getCamera(camera);
+    const userWorld = new THREE.Vector3();
+    xrCam.getWorldPosition(userWorld);
+    const userHouse = worldRoot.worldToLocal(userWorld.clone());
+
+    NODES[destKey].x = Number(userHouse.x.toFixed(2));
+    NODES[destKey].z = Number(userHouse.z.toFixed(2));
+    localStorage.setItem('house_ar_nodes_v1', JSON.stringify(NODES));
+
+    statusEl.textContent = 'Saved ' + NODES[destKey].name + ' (' + NODES[destKey].x + ', ' + NODES[destKey].z + ')!';
+  });
+
+  document.getElementById('clear-cal-btn').addEventListener('click', () => {
+    localStorage.removeItem('house_ar_nodes_v1');
+    NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
+    statusEl.textContent = 'Reset to blueprint coordinates.';
+  });
+
+  document.getElementById('dest-select').addEventListener('change', () => {
+    forceFromMainDoor = false;
+  });
   document.getElementById('recenter-btn').addEventListener('click', recenterAtMainDoor);
   document.getElementById('rot-left').addEventListener('click', () => { worldRoot.rotation.y += THREE.MathUtils.degToRad(15); });
   document.getElementById('rot-right').addEventListener('click', () => { worldRoot.rotation.y -= THREE.MathUtils.degToRad(15); });
@@ -225,7 +256,6 @@
       renderer.xr.setReferenceSpaceType('local-floor');
       await renderer.xr.setSession(session);
       startBtn.style.display = 'none';
-      buildRouteVisuals();
       setTimeout(recenterAtMainDoor, 500);
 
       session.addEventListener('end', () => {
@@ -233,45 +263,83 @@
         statusEl.textContent = 'AR ended. Tap START AR.';
       });
     } catch (err) {
-      statusEl.textContent = 'AR Error: ' + err.message;
+      statusEl.textContent = 'AR Error - ' + err.message;
     }
   });
+
+  function getPointsAlongPath(pts, startOffset, count, spacing) {
+    const results = [];
+    let distAccum = 0;
+    let nextTargetDist = startOffset;
+
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const segLen = a.distanceTo(b);
+      if (segLen < 0.01) continue;
+
+      while (distAccum + segLen >= nextTargetDist && results.length < count) {
+        const t = (nextTargetDist - distAccum) / segLen;
+        const pos = new THREE.Vector3().lerpVectors(a, b, t);
+        results.push({ pos: pos, lookTarget: b.clone() });
+        nextTargetDist += spacing;
+      }
+      distAccum += segLen;
+      if (results.length >= count) break;
+    }
+    return results;
+  }
 
   const clock = new THREE.Clock();
   renderer.setAnimationLoop(() => {
     const t = clock.getElapsedTime();
 
-    if (renderer.xr.isPresenting && currentWaypoints.length > 0) {
+    if (renderer.xr.isPresenting) {
       const xrCam = renderer.xr.getCamera(camera);
       const userWorld = new THREE.Vector3();
       xrCam.getWorldPosition(userWorld);
-
       const userHouse = worldRoot.worldToLocal(userWorld.clone());
 
-      arrowMeshes.forEach((arrow, idx) => {
-        const distToUser = Math.hypot(userHouse.x - arrow.userData.localPos.x, userHouse.z - arrow.userData.localPos.z);
-        if (distToUser < 0.65) {
-          arrow.visible = false;
-        } else {
-          arrow.visible = true;
-          const pulse = 0.5 + 0.5 * Math.sin(t * 5 - idx * 0.8);
-          arrow.material.opacity = 0.35 + 0.65 * pulse;
-          arrow.scale.setScalar(0.85 + 0.25 * pulse);
-        }
-      });
+      const destKey = document.getElementById('dest-select').value;
+      const startKey = forceFromMainDoor ? 'main_door' : getNearestNodeKey(userHouse.x, userHouse.z);
+      const routeNodes = findPath(startKey, destKey);
 
-      if (destPin) {
-        destPin.scale.setScalar(1 + 0.15 * Math.sin(t * 4));
-        
+      const poly = [new THREE.Vector3(userHouse.x, 0.03, userHouse.z)];
+      const startIdx = (routeNodes.length > 1 && startKey !== destKey) ? 1 : 0;
+      for (let i = startIdx; i < routeNodes.length; i++) {
+        poly.push(new THREE.Vector3(routeNodes[i].x, 0.03, routeNodes[i].z));
       }
 
-      const finalDest = currentWaypoints[currentWaypoints.length - 1];
-      const remDist = Math.hypot(userHouse.x - finalDest.x, userHouse.z - finalDest.z);
+      let totalRemDist = 0;
+      for (let i = 0; i < poly.length - 1; i++) {
+        totalRemDist += poly[i].distanceTo(poly[i + 1]);
+      }
 
-      if (remDist < 0.85) {
-        statusEl.textContent = 'Arrived - ' + finalDest.name + '!';
-    } else {
-        statusEl.textContent = finalDest.name + ' (' + remDist.toFixed(1) + ' m)';
+      const aheadSamples = getPointsAlongPath(poly, 0.65, POOL_SIZE, ARROW_SPACING);
+      for (let i = 0; i < POOL_SIZE; i++) {
+        if (i < aheadSamples.length && totalRemDist > 0.75) {
+          const sample = aheadSamples[i];
+          arrowPool[i].visible = true;
+          arrowPool[i].position.copy(sample.pos);
+          arrowPool[i].lookAt(sample.lookTarget.x, 0.03, sample.lookTarget.z);
+          const pulse = 0.5 + 0.5 * Math.sin(t * 6 - i * 0.9);
+          arrowPool[i].material.opacity = 0.4 + 0.6 * pulse;
+        } else {
+          arrowPool[i].visible = false;
+        }
+      }
+
+      const finalNode = NODES[destKey];
+      destGroup.visible = true;
+      destGroup.position.set(finalNode.x, 0.03, finalNode.z);
+      destRing.scale.setScalar(1 + 0.15 * Math.sin(t * 4));
+
+      if (totalRemDist <= 0.75) {
+        statusEl.textContent = 'ARRIVED at ' + finalNode.name + '!';
+        destRing.material.color.setHex(0x22c55e);
+      } else {
+        statusEl.textContent = finalNode.name + ' - ' + totalRemDist.toFixed(1) + ' m';
+        destRing.material.color.setHex(0x10b981);
       }
     }
 
