@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-  <title>House AR Indoor Navigation</title>
+  <title>House AR Navigation + 2D Blueprint Radar</title>
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; overflow: hidden; background: #0f172a; color: #fff; }
@@ -22,10 +22,17 @@
     button.nudge { background: #334155; color: #e2e8f0; padding: 8px 10px; }
     #status { font-size: 13px; color: #38bdf8; font-weight: 700; text-align: right; }
     #debug { font-size: 11px; color: #94a3b8; font-family: monospace; }
+    #radar-wrap {
+      position: fixed; bottom: 20px; right: 16px; z-index: 25;
+      width: 148px; height: 154px; border-radius: 12px;
+      background: rgba(15, 23, 42, 0.88); border: 2px solid #38bdf8;
+      box-shadow: 0 8px 20px rgba(0,0,0,0.6); overflow: hidden;
+    }
+    #radar-canvas { width: 100%; height: 100%; display: block; }
     #arrival-banner {
-      position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 30;
-      background: rgba(16, 185, 129, 0.95); color: #052e16; padding: 18px 28px;
-      border-radius: 16px; font-size: 20px; font-weight: 800; text-align: center;
+      position: fixed; top: 45%; left: 50%; transform: translate(-50%, -50%); z-index: 30;
+      background: rgba(16, 185, 129, 0.96); color: #052e16; padding: 18px 26px;
+      border-radius: 16px; font-size: 19px; font-weight: 800; text-align: center;
       box-shadow: 0 12px 32px rgba(0,0,0,0.5); display: none;
     }
     #start-ar-btn {
@@ -59,7 +66,11 @@
     <button class="nudge" id="clear-cal-btn">Clear Saved</button>
     <div id="status" style="flex:1;">Loading 3D engine...</div>
   </div>
-  <div id="debug">Pos: (0.0m, 0.0m) | Path: Waiting</div>
+  <div id="debug">Pos: (0.0m, 0.0m) | Heading: 0°</div>
+</div>
+
+<div id="radar-wrap">
+  <canvas id="radar-canvas" width="296" height="308"></canvas>
 </div>
 
 <div id="arrival-banner">YOU HAVE REACHED!</div>
@@ -71,12 +82,16 @@
   const debugEl = document.getElementById('debug');
   const arrivalBanner = document.getElementById('arrival-banner');
   const startBtn = document.getElementById('start-ar-btn');
+  const radarCanvas = document.getElementById('radar-canvas');
+  const rCtx = radarCanvas.getContext('2d');
 
   if (typeof THREE === 'undefined') {
     statusEl.textContent = 'Error - three.min.js missing.';
     return;
   }
 
+  // Exact Blueprint Coordinates (Meters relative to Main Door D at 0,0)
+  // Forward into Hall = -Z | Left = -X | Right = +X
   const DEFAULT_NODES = {
     main_door:     { x:  0.00, z:  0.00, name: 'Main Door' },
     hall_entry:    { x:  0.00, z: -1.20, name: 'Hall Entry' },
@@ -92,7 +107,7 @@
   };
 
   let NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
-  const saved = localStorage.getItem('house_ar_nodes_v6');
+  const saved = localStorage.getItem('house_ar_nodes_v7');
   if (saved) {
     try { Object.assign(NODES, JSON.parse(saved)); } catch (e) {}
   }
@@ -111,7 +126,8 @@
     corner_bed:    ['hall_entry']
   };
 
-  function getNearestNodeKey(ux, uz) {
+  // Find closest edge/node on graph without jumping erratically
+  function getClosestGraphNode(ux, uz) {
     let bestKey = 'main_door';
     let bestDist = Infinity;
     const keys = Object.keys(NODES);
@@ -155,11 +171,11 @@
   renderer.xr.enabled = true;
   document.body.appendChild(renderer.domElement);
 
+  // Pure static worldRoot (NO hardware anchor overwriting!)
   const worldRoot = new THREE.Group();
   worldRoot.visible = false;
   scene.add(worldRoot);
 
-  // Group holding the FIXED route arrows (never recalculated unless destination or entrance changes!)
   const fixedRouteGroup = new THREE.Group();
   worldRoot.add(fixedRouteGroup);
 
@@ -172,21 +188,20 @@
   doorOriginMarker.position.set(0, 0.02, 0);
   worldRoot.add(doorOriginMarker);
 
-  // 3D Waist/Chest-Level Chevron Geometry (Y = 0.85m so user sees it naturally without staring at feet!)
   const ARROW_HEIGHT = 0.85;
   const ARROW_SPACING = 0.55;
-  const VISIBLE_AHEAD_DIST = 2.6; // Only reveal arrows up to 2.6m ahead of user's progress
+  const VISIBLE_AHEAD_DIST = 2.6;
 
   function create3DArrowGeometry() {
     const geom = new THREE.BufferGeometry();
     const vertices = new Float32Array([
-       0.00,  0.00,  0.24,  // Tip (+Z)
-      -0.18,  0.00, -0.14,  // Left wing
-       0.00,  0.05, -0.04,  // Center ridge
+       0.00,  0.00,  0.24,
+      -0.18,  0.00, -0.14,
+       0.00,  0.05, -0.04,
 
-       0.00,  0.00,  0.24,  // Tip (+Z)
-       0.00,  0.05, -0.04,  // Center ridge
-       0.18,  0.00, -0.14   // Right wing
+       0.00,  0.00,  0.24,
+       0.00,  0.05, -0.04,
+       0.18,  0.00, -0.14
     ]);
     geom.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
     geom.computeVertexNormals();
@@ -195,7 +210,7 @@
 
   const arrowGeo = create3DArrowGeometry();
 
-  // Destination Ring + Vertical Beacon
+  // Destination Ring + Beacon
   const destGroup = new THREE.Group();
   const destRing = new THREE.Mesh(
     new THREE.RingGeometry(0.24, 0.42, 32),
@@ -212,27 +227,12 @@
   destGroup.visible = false;
   worldRoot.add(destGroup);
 
-  // Reticle shown BEFORE locking
-  const reticle = new THREE.Mesh(
-    new THREE.RingGeometry(0.14, 0.22, 24),
-    new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide })
-  );
-  reticle.rotation.x = -Math.PI / 2;
-  reticle.visible = false;
-  scene.add(reticle);
-
   let isLocked = false;
-  let xrAnchor = null;
-  let hitTestSource = null;
-  let latestHitPose = null;
   let latestViewerPose = null;
-  let pendingLockRequest = false;
-
-  // Fixed route state (computed ONCE per destination selection, NEVER shifts when user turns!)
-  let fixedPolyline = [];       // Array of THREE.Vector3 in worldRoot local space
-  let fixedArrows = [];         // Array of { mesh, distFromStart, pos }
+  let fixedPolyline = [];
+  let fixedArrows = [];
   let totalRouteLength = 0;
-  let maxProgressDist = 0;      // Monotonic progress along the fixed path
+  let maxProgressDist = 0;
 
   function getHorizontalYaw(quat) {
     const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(quat);
@@ -245,7 +245,7 @@
     return Math.atan2(-forward.x, -forward.z);
   }
 
-  // Build & Freeze the entire path and all arrow positions/orientations ONCE
+  // Build frozen route from exact user position (or Main Door on initial lock)
   function buildFixedRoute(startPosLocal, useMainDoorStart) {
     while (fixedRouteGroup.children.length) {
       fixedRouteGroup.remove(fixedRouteGroup.children[0]);
@@ -257,10 +257,9 @@
     arrivalBanner.style.display = 'none';
 
     const destKey = document.getElementById('dest-select').value;
-    const startKey = useMainDoorStart ? 'main_door' : getNearestNodeKey(startPosLocal.x, startPosLocal.z);
+    const startKey = useMainDoorStart ? 'main_door' : getClosestGraphNode(startPosLocal.x, startPosLocal.z);
     const routeNodes = findPath(startKey, destKey);
 
-    // Start polyline from exact standing spot (or Main Door if just locked)
     const originPt = useMainDoorStart
       ? new THREE.Vector3(0, ARROW_HEIGHT, 0)
       : new THREE.Vector3(startPosLocal.x, ARROW_HEIGHT, startPosLocal.z);
@@ -273,7 +272,6 @@
 
     worldRoot.updateMatrixWorld(true);
 
-    // Place fixed arrows every 0.55m along the frozen polyline
     let distAccum = 0;
     let nextArrowDist = 0.45;
 
@@ -296,10 +294,9 @@
         const mesh = new THREE.Mesh(arrowGeo, mat);
         mesh.position.copy(pos);
 
-        // Lock arrow's rotation in world space pointing strictly along segment a -> b
         const worldTarget = worldRoot.localToWorld(new THREE.Vector3(b.x, ARROW_HEIGHT, b.z));
         mesh.lookAt(worldTarget);
-        mesh.visible = false; // Revealed progressively as user walks!
+        mesh.visible = false;
 
         fixedRouteGroup.add(mesh);
         fixedArrows.push({
@@ -316,13 +313,11 @@
 
     totalRouteLength = distAccum;
 
-    // Position Destination Ring + Vertical Beacon at the exact destination coordinate
     const finalNode = NODES[destKey];
     destGroup.visible = true;
     destGroup.position.set(finalNode.x, 0.02, finalNode.z);
   }
 
-  // Re-orient all existing fixed arrows if user taps -15 / +15 degree nudge
   function refreshFixedArrowOrientations() {
     worldRoot.updateMatrixWorld(true);
     for (let i = 0; i < fixedArrows.length; i++) {
@@ -332,9 +327,8 @@
     }
   }
 
-  // Project user's current position onto the frozen polyline to measure exact progress
   function getProgressAlongFixedPath(ux, uz) {
-    if (fixedPolyline.length < 2) return { progress: 0, perpDist: 0 };
+    if (fixedPolyline.length < 2) return 0;
 
     let bestProgress = 0;
     let minSqDist = Infinity;
@@ -365,56 +359,28 @@
       }
       accum += Math.sqrt(lenSq);
     }
-
-    return { progress: bestProgress, perpDist: Math.sqrt(minSqDist) };
+    return bestProgress;
   }
 
-  async function lockTowardsEntrance(frame) {
+  // Lock ONLY when user clicks "Towards Entrance"
+  function lockTowardsEntrance() {
     if (!latestViewerPose) {
       statusEl.textContent = 'Move phone slowly over floor first!';
       return;
     }
 
     const yaw = getHorizontalYaw(latestViewerPose.quat);
-    const lockQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0, 'YXZ'));
-
-    const lockPos = latestHitPose
-      ? new THREE.Vector3(latestHitPose.x, latestHitPose.y, latestHitPose.z)
-      : new THREE.Vector3(latestViewerPose.pos.x, 0, latestViewerPose.pos.z);
-
-    if (xrAnchor) {
-      try { xrAnchor.delete(); } catch (e) {}
-      xrAnchor = null;
-    }
-
-    if (frame && frame.createAnchor) {
-      try {
-        const anchorTransform = new XRRigidTransform(
-          { x: lockPos.x, y: lockPos.y, z: lockPos.z },
-          { x: lockQuat.x, y: lockQuat.y, z: lockQuat.z, w: lockQuat.w }
-        );
-        const refSpace = renderer.xr.getReferenceSpace();
-        xrAnchor = await frame.createAnchor(anchorTransform, refSpace);
-      } catch (e) {
-        xrAnchor = null;
-      }
-    }
-
-    worldRoot.position.copy(lockPos);
-    worldRoot.quaternion.copy(lockQuat);
+    worldRoot.position.set(latestViewerPose.pos.x, 0, latestViewerPose.pos.z);
+    worldRoot.rotation.set(0, yaw, 0);
     worldRoot.updateMatrixWorld(true);
     worldRoot.visible = true;
-    reticle.visible = false;
 
     isLocked = true;
     buildFixedRoute(new THREE.Vector3(0, 0, 0), true);
-    statusEl.textContent = 'Entrance locked! Follow arrows.';
+    statusEl.textContent = 'Entrance locked! Walk forward.';
   }
 
-  document.getElementById('lock-entrance-btn').addEventListener('click', () => {
-    pendingLockRequest = true;
-    statusEl.textContent = 'Locking entrance...';
-  });
+  document.getElementById('lock-entrance-btn').addEventListener('click', lockTowardsEntrance);
 
   document.getElementById('dest-select').addEventListener('change', () => {
     if (!isLocked || !latestViewerPose) return;
@@ -431,14 +397,14 @@
 
     NODES[destKey].x = Number(userHouse.x.toFixed(2));
     NODES[destKey].z = Number(userHouse.z.toFixed(2));
-    localStorage.setItem('house_ar_nodes_v6', JSON.stringify(NODES));
+    localStorage.setItem('house_ar_nodes_v7', JSON.stringify(NODES));
 
     buildFixedRoute(userHouse, false);
     statusEl.textContent = 'Saved ' + NODES[destKey].name + '!';
   });
 
   document.getElementById('clear-cal-btn').addEventListener('click', () => {
-    localStorage.removeItem('house_ar_nodes_v6');
+    localStorage.removeItem('house_ar_nodes_v7');
     NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
     statusEl.textContent = 'Cleared saved spots.';
   });
@@ -451,6 +417,97 @@
     worldRoot.rotation.y -= THREE.MathUtils.degToRad(15);
     refreshFixedArrowOrientations();
   });
+
+  // Draw Live 2D Blueprint Mini-Map Radar
+  function drawRadar(userHouse, userYawInHouse) {
+    const w = radarCanvas.width;
+    const h = radarCanvas.height;
+    rCtx.clearRect(0, 0, w, h);
+
+    // Map house coords X:[-7.5, 2.5], Z:[-6.5, 3.5] onto canvas
+    const scale = 26;
+    const offsetX = 210;
+    const offsetY = 195;
+    function toCanvas(hx, hz) {
+      return { cx: offsetX + hx * scale, cy: offsetY + hz * scale };
+    }
+
+    // Draw room layout outline & walls
+    rCtx.strokeStyle = '#475569';
+    rCtx.lineWidth = 2;
+    rCtx.strokeRect(offsetX - 6.8 * scale, offsetY - 6.2 * scale, 8.2 * scale, 8.8 * scale);
+
+    // Draw edges (walkable corridors)
+    rCtx.strokeStyle = '#334155';
+    rCtx.lineWidth = 3;
+    const edgeKeys = Object.keys(EDGES);
+    for (let i = 0; i < edgeKeys.length; i++) {
+      const k = edgeKeys[i];
+      const p1 = toCanvas(NODES[k].x, NODES[k].z);
+      const list = EDGES[k];
+      for (let j = 0; j < list.length; j++) {
+        const p2 = toCanvas(NODES[list[j]].x, NODES[list[j]].z);
+        rCtx.beginPath();
+        rCtx.moveTo(p1.cx, p1.cy);
+        rCtx.lineTo(p2.cx, p2.cy);
+        rCtx.stroke();
+      }
+    }
+
+    // Draw active frozen route in cyan
+    if (fixedPolyline.length > 1) {
+      rCtx.strokeStyle = '#38bdf8';
+      rCtx.lineWidth = 4;
+      rCtx.beginPath();
+      for (let i = 0; i < fixedPolyline.length; i++) {
+        const pt = toCanvas(fixedPolyline[i].x, fixedPolyline[i].z);
+        if (i === 0) rCtx.moveTo(pt.cx, pt.cy);
+        else rCtx.lineTo(pt.cx, pt.cy);
+      }
+      rCtx.stroke();
+    }
+
+    // Draw Main Door red dot
+    const md = toCanvas(0, 0);
+    rCtx.fillStyle = '#ef4444';
+    rCtx.beginPath();
+    rCtx.arc(md.cx, md.cy, 6, 0, Math.PI * 2);
+    rCtx.fill();
+
+    // Draw Destination green dot
+    const destKey = document.getElementById('dest-select').value;
+    const dn = toCanvas(NODES[destKey].x, NODES[destKey].z);
+    rCtx.fillStyle = '#10b981';
+    rCtx.beginPath();
+    rCtx.arc(dn.cx, dn.cy, 7, 0, Math.PI * 2);
+    rCtx.fill();
+
+    // Draw Live User Position & Facing Cone
+    if (userHouse) {
+      const up = toCanvas(userHouse.x, userHouse.z);
+      rCtx.save();
+      rCtx.translate(up.cx, up.cy);
+      rCtx.rotate(-userYawInHouse);
+
+      // Flashlight vision cone
+      rCtx.fillStyle = 'rgba(250, 204, 21, 0.32)';
+      rCtx.beginPath();
+      rCtx.moveTo(0, 0);
+      rCtx.lineTo(-14, -28);
+      rCtx.lineTo(14, -28);
+      rCtx.closePath();
+      rCtx.fill();
+
+      // User dot
+      rCtx.fillStyle = '#facc15';
+      rCtx.beginPath();
+      rCtx.arc(0, 0, 6, 0, Math.PI * 2);
+      rCtx.fill();
+      rCtx.restore();
+    }
+  }
+
+  drawRadar(null, 0);
 
   if (!navigator.xr) {
     statusEl.textContent = 'WebXR not supported.';
@@ -471,31 +528,20 @@
     try {
       const session = await navigator.xr.requestSession('immersive-ar', {
         requiredFeatures: ['local-floor'],
-        optionalFeatures: ['hit-test', 'anchors', 'dom-overlay'],
+        optionalFeatures: ['dom-overlay'],
         domOverlay: { root: document.getElementById('hud') }
       });
       renderer.xr.setReferenceSpaceType('local-floor');
       await renderer.xr.setSession(session);
       startBtn.style.display = 'none';
-
-      try {
-        const viewerSpace = await session.requestReferenceSpace('viewer');
-        hitTestSource = await session.requestHitTestSource({ space: viewerSpace });
-      } catch (e) {
-        hitTestSource = null;
-      }
-
       isLocked = false;
-      xrAnchor = null;
       worldRoot.visible = false;
       arrivalBanner.style.display = 'none';
-      statusEl.textContent = 'Point at floor & tap Towards Entrance!';
+      statusEl.textContent = 'Stand at Entrance & tap Towards Entrance!';
 
       session.addEventListener('end', () => {
         startBtn.style.display = 'block';
         isLocked = false;
-        xrAnchor = null;
-        hitTestSource = null;
         arrivalBanner.style.display = 'none';
         statusEl.textContent = 'AR ended. Tap START AR.';
       });
@@ -521,50 +567,27 @@
         };
       }
 
-      if (!isLocked && hitTestSource && refSpace) {
-        const hitResults = frame.getHitTestResults(hitTestSource);
-        if (hitResults.length > 0) {
-          const hitPose = hitResults[0].getPose(refSpace);
-          if (hitPose) {
-            latestHitPose = hitPose.transform.position;
-            reticle.visible = true;
-            reticle.position.set(latestHitPose.x, latestHitPose.y + 0.01, latestHitPose.z);
-          }
-        }
-      }
-
-      if (pendingLockRequest && latestViewerPose) {
-        pendingLockRequest = false;
-        lockTowardsEntrance(frame);
-      }
-
-      if (isLocked && xrAnchor && frame.trackedAnchors && frame.trackedAnchors.has(xrAnchor)) {
-        const anchorPose = frame.getPose(xrAnchor.anchorSpace, refSpace);
-        if (anchorPose) {
-          const ap = anchorPose.transform.position;
-          worldRoot.position.set(ap.x, ap.y, ap.z);
-        }
-      }
-
       if (isLocked && latestViewerPose) {
         worldRoot.updateMatrixWorld(true);
         const userHouse = worldRoot.worldToLocal(latestViewerPose.pos.clone());
 
-        // Measure user's progress along the FROZEN route (arrows NEVER move or rotate!)
+        // User's facing angle inside the house coordinate system
+        const worldYaw = getHorizontalYaw(latestViewerPose.quat);
+        const houseYaw = worldYaw - worldRoot.rotation.y;
+
+        drawRadar(userHouse, houseYaw);
+
         const prog = getProgressAlongFixedPath(userHouse.x, userHouse.z);
-        if (prog.progress > maxProgressDist) {
-          maxProgressDist = prog.progress;
+        if (prog > maxProgressDist) {
+          maxProgressDist = prog;
         }
 
         const destKey = document.getElementById('dest-select').value;
         const finalNode = NODES[destKey];
         const directDistToEnd = Math.hypot(userHouse.x - finalNode.x, userHouse.z - finalNode.z);
         const remDist = Math.max(0, totalRouteLength - maxProgressDist);
-
-        // Arrival threshold: 1.15m so user doesn't have to walk past the beacon
         const hasArrived = (directDistToEnd <= 1.15 || remDist <= 0.65);
 
-        // Progressively reveal ONLY arrows ahead of user's current progress up to 2.6m ahead
         for (let i = 0; i < fixedArrows.length; i++) {
           const arrowObj = fixedArrows[i];
           const aheadBy = arrowObj.distFromStart - maxProgressDist;
@@ -579,7 +602,8 @@
         }
 
         destRing.scale.setScalar(1 + 0.15 * Math.sin(t * 4));
-        debugEl.textContent = 'Pos: (' + userHouse.x.toFixed(1) + 'm, ' + userHouse.z.toFixed(1) + 'm) | Walked: ' + maxProgressDist.toFixed(1) + '/' + totalRouteLength.toFixed(1) + 'm';
+        const deg = Math.round(THREE.MathUtils.radToDeg(houseYaw));
+        debugEl.textContent = 'Pos: (' + userHouse.x.toFixed(1) + 'm, ' + userHouse.z.toFixed(1) + 'm) | Angle: ' + deg + '°';
 
         if (hasArrived) {
           statusEl.textContent = 'ARRIVED: ' + finalNode.name;
