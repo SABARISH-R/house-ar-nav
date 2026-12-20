@@ -262,6 +262,22 @@
 
       if (destPin) {
         destPin.scale.setScalar(1 + 0.15 * Math.sin(t * 4));
+        
       }
 
       const finalDest = currentWaypoints[currentWaypoints.length - 1];
+      const remDist = Math.hypot(userHouse.x - finalDest.x, userHouse.z - finalDest.z);
+
+      if (remDist < 0.85) {
+        statusEl.textContent = 'Arrived - ' + finalDest.name + '!';
+    } else {
+        statusEl.textContent = finalDest.name + ' (' + remDist.toFixed(1) + ' m)';
+      }
+    }
+
+    renderer.render(scene, camera);
+  });
+})();
+</script>
+</body>
+</html>
