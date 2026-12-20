@@ -17,7 +17,8 @@
       padding: 8px 10px; border-radius: 8px; border: none; font-size: 12px; font-weight: 600;
     }
     select { flex: 1; background: #1e293b; color: #fff; border: 1px solid #334155; }
-    button.primary { background: #3b82f6; color: #fff; }
+    button.primary { background: #10b981; color: #052e16; }
+    button.dir { background: #3b82f6; color: #fff; }
     button.save { background: #f59e0b; color: #1e1b4b; }
     button.nudge { background: #334155; color: #e2e8f0; padding: 8px 10px; }
     #status { font-size: 12px; color: #38bdf8; font-weight: 600; text-align: right; }
@@ -29,6 +30,7 @@
     }
   </style>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" integrity="sha512-dLxUelApnYxpLt6K2iomGngnHO83iUvZytA3YjDUCjT0HDOHKXnVYdf3hU4JjM8uEhxf9nD1/ey98U3t2vZ0qQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+</head>
 </head>
 <body>
 
@@ -43,7 +45,7 @@
       <option value="corner_bed">Corner Bedroom</option>
       <option value="main_door">Main Door (Exit)</option>
     </select>
-    <button class="primary" id="recenter-btn">Lock Door</button>
+    <button class="primary" id="lock-entrance-btn">Towards Entrance</button>
     <button class="save" id="calibrate-btn">Save Spot</button>
   </div>
   <div class="row">
@@ -52,7 +54,7 @@
     <button class="nudge" id="clear-cal-btn">Clear Saved</button>
     <div id="status" style="flex:1;">Loading 3D engine...</div>
   </div>
-  <div id="debug">Pos: (0.0m, 0.0m) | Waiting for AR...</div>
+  <div id="debug">Pos: (0.0m, 0.0m) | Anchor: Not locked</div>
 </div>
 
 <button id="start-ar-btn">START AR</button>
@@ -85,7 +87,7 @@
   };
 
   let NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
-  const saved = localStorage.getItem('house_ar_nodes_v3');
+  const saved = localStorage.getItem('house_ar_nodes_v4');
   if (saved) {
     try { Object.assign(NODES, JSON.parse(saved)); } catch (e) {}
   }
@@ -149,10 +151,10 @@
   document.body.appendChild(renderer.domElement);
 
   const worldRoot = new THREE.Group();
-  worldRoot.visible = false; // Hidden until user explicitly locks Main Door!
+  worldRoot.visible = false;
   scene.add(worldRoot);
 
-  // Permanent Red Anchor Marker at Main Door (0, 0) so you can verify zero drift!
+  // Permanent Red Anchor Ring at Main Door (0, 0)
   const doorOriginMarker = new THREE.Mesh(
     new THREE.RingGeometry(0.15, 0.25, 24),
     new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide })
@@ -213,65 +215,102 @@
   destGroup.visible = false;
   worldRoot.add(destGroup);
 
+  // Reticle ring shown BEFORE locking so user sees exact floor lock point
+  const reticle = new THREE.Mesh(
+    new THREE.RingGeometry(0.14, 0.22, 24),
+    new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide })
+  );
+  reticle.rotation.x = -Math.PI / 2;
+  reticle.visible = false;
+  scene.add(reticle);
+
   let isLocked = false;
   let forceFromMainDoor = false;
+  let xrAnchor = null;         // True WebXR Hardware Anchor (eliminates all drift!)
+  let hitTestSource = null;    // WebXR Floor Hit-Test Source
+  let latestHitPose = null;
+  let latestViewerPose = null;
 
-  // Read RAW XR camera pose directly (avoids Three.js camera wrapper delay!)
-  function getRawUserPose(frame) {
-    const refSpace = renderer.xr.getReferenceSpace();
-    if (!frame || !refSpace) return null;
-    const pose = frame.getViewerPose(refSpace);
-    if (!pose) return null;
-
-    const p = pose.transform.position;
-    const o = pose.transform.orientation;
-    const pos = new THREE.Vector3(p.x, p.y, p.z);
-    const quat = new THREE.Quaternion(o.x, o.y, o.z, o.w);
-    return { pos: pos, quat: quat };
-  }
-
-  let latestPose = null;
-
-  function lockMainDoorHere() {
-    if (!latestPose) {
-      statusEl.textContent = 'Move phone slightly to detect floor first!';
-      return;
-    }
-    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(latestPose.quat);
+  // Compute pure horizontal yaw from camera look direction
+  function getHorizontalYaw(quat) {
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(quat);
     forward.y = 0;
     if (forward.lengthSq() > 0.0001) {
       forward.normalize();
     } else {
       forward.set(0, 0, -1);
     }
-    const yaw = Math.atan2(-forward.x, -forward.z);
+    return Math.atan2(-forward.x, -forward.z);
+  }
 
-    // Lock Main Door (0,0) permanently to this physical floor spot
-    worldRoot.position.set(latestPose.pos.x, 0, latestPose.pos.z);
-    worldRoot.rotation.set(0, yaw, 0);
+  // Called ONLY on initial lock OR when user explicitly taps "Towards Entrance"
+  async function lockTowardsEntrance(frame) {
+    if (!latestViewerPose) {
+      statusEl.textContent = 'Move phone slightly over floor first!';
+      return;
+    }
+
+    const yaw = getHorizontalYaw(latestViewerPose.quat);
+    const lockQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0, 'YXZ'));
+
+    // Use real floor hit-test point if available, else floor directly beneath camera
+    const lockPos = latestHitPose
+      ? new THREE.Vector3(latestHitPose.x, latestHitPose.y, latestHitPose.z)
+      : new THREE.Vector3(latestViewerPose.pos.x, 0, latestViewerPose.pos.z);
+
+    // Delete old hardware anchor if re-locking
+    if (xrAnchor) {
+      try { xrAnchor.delete(); } catch (e) {}
+      xrAnchor = null;
+    }
+
+    // Request a native ARCore Spatial Anchor if supported by device
+    if (frame && frame.createAnchor) {
+      try {
+        const anchorTransform = new XRRigidTransform(
+          { x: lockPos.x, y: lockPos.y, z: lockPos.z },
+          { x: lockQuat.x, y: lockQuat.y, z: lockQuat.z, w: lockQuat.w }
+        );
+        const refSpace = renderer.xr.getReferenceSpace();
+        xrAnchor = await frame.createAnchor(anchorTransform, refSpace);
+      } catch (e) {
+        xrAnchor = null;
+      }
+    }
+
+    worldRoot.position.copy(lockPos);
+    worldRoot.quaternion.copy(lockQuat);
     worldRoot.updateMatrixWorld(true);
     worldRoot.visible = true;
+    reticle.visible = false;
 
     isLocked = true;
     forceFromMainDoor = true;
-    statusEl.textContent = 'Main Door locked! Walk forward.';
+    statusEl.textContent = 'Entrance locked! Walk forward.';
   }
 
+  let pendingLockRequest = false;
+
+  document.getElementById('lock-entrance-btn').addEventListener('click', () => {
+    pendingLockRequest = true;
+    statusEl.textContent = 'Locking towards entrance...';
+  });
+
   document.getElementById('calibrate-btn').addEventListener('click', () => {
-    if (!isLocked || !latestPose) return;
+    if (!isLocked || !latestViewerPose) return;
     const destKey = document.getElementById('dest-select').value;
     worldRoot.updateMatrixWorld(true);
-    const userHouse = worldRoot.worldToLocal(latestPose.pos.clone());
+    const userHouse = worldRoot.worldToLocal(latestViewerPose.pos.clone());
 
     NODES[destKey].x = Number(userHouse.x.toFixed(2));
     NODES[destKey].z = Number(userHouse.z.toFixed(2));
-    localStorage.setItem('house_ar_nodes_v3', JSON.stringify(NODES));
+    localStorage.setItem('house_ar_nodes_v4', JSON.stringify(NODES));
 
     statusEl.textContent = 'Saved ' + NODES[destKey].name + '!';
   });
 
   document.getElementById('clear-cal-btn').addEventListener('click', () => {
-    localStorage.removeItem('house_ar_nodes_v3');
+    localStorage.removeItem('house_ar_nodes_v4');
     NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
     statusEl.textContent = 'Cleared saved spots.';
   });
@@ -279,7 +318,7 @@
   document.getElementById('dest-select').addEventListener('change', () => {
     forceFromMainDoor = false;
   });
-  document.getElementById('recenter-btn').addEventListener('click', lockMainDoorHere);
+
   document.getElementById('rot-left').addEventListener('click', () => {
     worldRoot.rotation.y += THREE.MathUtils.degToRad(15);
     worldRoot.updateMatrixWorld(true);
@@ -301,26 +340,38 @@
       startBtn.style.display = 'none';
       return;
     }
-    statusEl.textContent = 'Ready! Stand at Main Door & tap START AR.';
+    statusEl.textContent = 'Ready! Stand at Entrance & tap START AR.';
   });
 
   startBtn.addEventListener('click', async () => {
     try {
       const session = await navigator.xr.requestSession('immersive-ar', {
         requiredFeatures: ['local-floor'],
-        optionalFeatures: ['dom-overlay'],
+        optionalFeatures: ['hit-test', 'anchors', 'dom-overlay'],
         domOverlay: { root: document.getElementById('hud') }
       });
       renderer.xr.setReferenceSpaceType('local-floor');
       await renderer.xr.setSession(session);
       startBtn.style.display = 'none';
+
+      // Set up floor hit-test source for accurate ground plane locking
+      try {
+        const viewerSpace = await session.requestReferenceSpace('viewer');
+        hitTestSource = await session.requestHitTestSource({ space: viewerSpace });
+      } catch (e) {
+        hitTestSource = null;
+      }
+
       isLocked = false;
+      xrAnchor = null;
       worldRoot.visible = false;
-      statusEl.textContent = 'Point at floor & tap LOCK DOOR!';
+      statusEl.textContent = 'Aim at floor at Entrance & tap Towards Entrance!';
 
       session.addEventListener('end', () => {
         startBtn.style.display = 'block';
         isLocked = false;
+        xrAnchor = null;
+        hitTestSource = null;
         statusEl.textContent = 'AR ended. Tap START AR.';
       });
     } catch (err) {
@@ -356,69 +407,95 @@
     const t = clock.getElapsedTime();
 
     if (renderer.xr.isPresenting && frame) {
-      const pose = getRawUserPose(frame);
-      if (pose) {
-        latestPose = pose;
+      const refSpace = renderer.xr.getReferenceSpace();
+      const viewerPose = frame.getViewerPose(refSpace);
 
-        if (!isLocked) {
-          // Wait until ARCore establishes stable tracking (non-zero position) then auto-lock once!
-          if (Math.hypot(pose.pos.x, pose.pos.z) > 0.001) {
-            lockMainDoorHere();
+      if (viewerPose) {
+        const p = viewerPose.transform.position;
+        const o = viewerPose.transform.orientation;
+        latestViewerPose = {
+          pos: new THREE.Vector3(p.x, p.y, p.z),
+          quat: new THREE.Quaternion(o.x, o.y, o.z, o.w)
+        };
+      }
+
+      // Check floor hit-test before locking
+      if (!isLocked && hitTestSource && refSpace) {
+        const hitResults = frame.getHitTestResults(hitTestSource);
+        if (hitResults.length > 0) {
+          const hitPose = hitResults[0].getPose(refSpace);
+          if (hitPose) {
+            latestHitPose = hitPose.transform.position;
+            reticle.visible = true;
+            reticle.position.set(latestHitPose.x, latestHitPose.y + 0.01, latestHitPose.z);
+          }
+        }
+      }
+
+      // Handle explicit "Towards Entrance" lock request
+      if (pendingLockRequest && latestViewerPose) {
+        pendingLockRequest = false;
+        lockTowardsEntrance(frame);
+      }
+
+      // If hardware spatial anchor is active, keep worldRoot bound to ARCore's tracked anchor
+      if (isLocked && xrAnchor && frame.trackedAnchors && frame.trackedAnchors.has(xrAnchor)) {
+        const anchorPose = frame.getPose(xrAnchor.anchorSpace, refSpace);
+        if (anchorPose) {
+          const ap = anchorPose.transform.position;
+          worldRoot.position.set(ap.x, ap.y, ap.z);
+        }
+      }
+
+      if (isLocked && latestViewerPose) {
+        worldRoot.updateMatrixWorld(true);
+        const userHouse = worldRoot.worldToLocal(latestViewerPose.pos.clone());
+
+        const destKey = document.getElementById('dest-select').value;
+        const startKey = forceFromMainDoor ? 'main_door' : getNearestNodeKey(userHouse.x, userHouse.z);
+        const routeNodes = findPath(startKey, destKey);
+
+        debugEl.textContent = 'Pos: (' + userHouse.x.toFixed(1) + 'm, ' + userHouse.z.toFixed(1) + 'm) | Anchor: ' + (xrAnchor ? 'ARCore' : 'World');
+
+        const poly = [new THREE.Vector3(userHouse.x, 0.03, userHouse.z)];
+        const startIdx = (routeNodes.length > 1 && startKey !== destKey) ? 1 : 0;
+        for (let i = startIdx; i < routeNodes.length; i++) {
+          poly.push(new THREE.Vector3(routeNodes[i].x, 0.03, routeNodes[i].z));
+        }
+
+        let totalRemDist = 0;
+        for (let i = 0; i < poly.length - 1; i++) {
+          totalRemDist += poly[i].distanceTo(poly[i + 1]);
+        }
+
+        const aheadSamples = getPointsAlongPath(poly, 0.65, POOL_SIZE, ARROW_SPACING);
+        for (let i = 0; i < POOL_SIZE; i++) {
+          if (i < aheadSamples.length && totalRemDist > 0.75) {
+            const sample = aheadSamples[i];
+            arrowPool[i].visible = true;
+            arrowPool[i].position.copy(sample.pos);
+
+            const worldTarget = worldRoot.localToWorld(new THREE.Vector3(sample.lookTarget.x, 0.03, sample.lookTarget.z));
+            arrowPool[i].lookAt(worldTarget);
+
+            const pulse = 0.5 + 0.5 * Math.sin(t * 6 - i * 0.9);
+            arrowPool[i].material.opacity = 0.4 + 0.6 * pulse;
           } else {
-            statusEl.textContent = 'Move phone slowly over floor...';
+            arrowPool[i].visible = false;
           }
         }
 
-        if (isLocked) {
-          worldRoot.updateMatrixWorld(true);
-          const userHouse = worldRoot.worldToLocal(pose.pos.clone());
+        const finalNode = NODES[destKey];
+        destGroup.visible = true;
+        destGroup.position.set(finalNode.x, 0.03, finalNode.z);
+        destRing.scale.setScalar(1 + 0.15 * Math.sin(t * 4));
 
-          const destKey = document.getElementById('dest-select').value;
-          const startKey = forceFromMainDoor ? 'main_door' : getNearestNodeKey(userHouse.x, userHouse.z);
-          const routeNodes = findPath(startKey, destKey);
-
-          debugEl.textContent = 'Pos: (' + userHouse.x.toFixed(1) + 'm, ' + userHouse.z.toFixed(1) + 'm) | From: ' + startKey;
-
-          const poly = [new THREE.Vector3(userHouse.x, 0.03, userHouse.z)];
-          const startIdx = (routeNodes.length > 1 && startKey !== destKey) ? 1 : 0;
-          for (let i = startIdx; i < routeNodes.length; i++) {
-            poly.push(new THREE.Vector3(routeNodes[i].x, 0.03, routeNodes[i].z));
-          }
-
-          let totalRemDist = 0;
-          for (let i = 0; i < poly.length - 1; i++) {
-            totalRemDist += poly[i].distanceTo(poly[i + 1]);
-          }
-
-          const aheadSamples = getPointsAlongPath(poly, 0.65, POOL_SIZE, ARROW_SPACING);
-          for (let i = 0; i < POOL_SIZE; i++) {
-            if (i < aheadSamples.length && totalRemDist > 0.75) {
-              const sample = aheadSamples[i];
-              arrowPool[i].visible = true;
-              arrowPool[i].position.copy(sample.pos);
-
-              const worldTarget = worldRoot.localToWorld(new THREE.Vector3(sample.lookTarget.x, 0.03, sample.lookTarget.z));
-              arrowPool[i].lookAt(worldTarget);
-
-              const pulse = 0.5 + 0.5 * Math.sin(t * 6 - i * 0.9);
-              arrowPool[i].material.opacity = 0.4 + 0.6 * pulse;
-            } else {
-              arrowPool[i].visible = false;
-            }
-          }
-
-          const finalNode = NODES[destKey];
-          destGroup.visible = true;
-          destGroup.position.set(finalNode.x, 0.03, finalNode.z);
-          destRing.scale.setScalar(1 + 0.15 * Math.sin(t * 4));
-
-          if (totalRemDist <= 0.75) {
-            statusEl.textContent = 'ARRIVED: ' + finalNode.name;
-            destRing.material.color.setHex(0x22c55e);
-          } else {
-            statusEl.textContent = finalNode.name + ' (' + totalRemDist.toFixed(1) + ' m)';
-            destRing.material.color.setHex(0x10b981);
-          }
+        if (totalRemDist <= 0.75) {
+          statusEl.textContent = 'ARRIVED: ' + finalNode.name;
+          destRing.material.color.setHex(0x22c55e);
+        } else {
+          statusEl.textContent = finalNode.name + ' (' + totalRemDist.toFixed(1) + ' m)';
+          destRing.material.color.setHex(0x10b981);
         }
       }
     }
