@@ -9,7 +9,7 @@
     body { margin: 0; overflow: hidden; background: #0f172a; color: #fff; }
     #hud {
       position: fixed; top: 0; left: 0; right: 0; z-index: 20;
-      padding: 10px; background: rgba(15, 23, 42, 0.9);
+      padding: 10px; background: rgba(15, 23, 42, 0.92);
       display: flex; flex-direction: column; gap: 7px;
     }
     .row { display: flex; gap: 6px; align-items: center; }
@@ -20,7 +20,8 @@
     button.primary { background: #3b82f6; color: #fff; }
     button.save { background: #f59e0b; color: #1e1b4b; }
     button.nudge { background: #334155; color: #e2e8f0; padding: 8px 10px; }
-    #status { font-size: 13px; color: #38bdf8; font-weight: 600; text-align: center; }
+    #status { font-size: 12px; color: #38bdf8; font-weight: 600; text-align: right; }
+    #debug { font-size: 11px; color: #94a3b8; font-family: monospace; }
     #start-ar-btn {
       position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%); z-index: 20;
       padding: 16px 28px; font-size: 16px; border-radius: 999px;
@@ -49,8 +50,9 @@
     <button class="nudge" id="rot-left">↺ -15°</button>
     <button class="nudge" id="rot-right">↻ +15°</button>
     <button class="nudge" id="clear-cal-btn">Clear Saved</button>
-    <div id="status" style="flex:1; text-align:right;">Loading 3D engine...</div>
+    <div id="status" style="flex:1;">Loading 3D engine...</div>
   </div>
+  <div id="debug">Pos: (0.00, 0.00) | Start Node: main_door</div>
 </div>
 
 <button id="start-ar-btn">START AR</button>
@@ -58,6 +60,7 @@
 <script>
 (function () {
   const statusEl = document.getElementById('status');
+  const debugEl = document.getElementById('debug');
   const startBtn = document.getElementById('start-ar-btn');
 
   if (typeof THREE === 'undefined') {
@@ -65,6 +68,8 @@
     return;
   }
 
+  // Blueprint coordinates in meters relative to Main Door D (0, 0)
+  // Forward from Main Door = -Z | Left = -X | Right = +X
   const DEFAULT_NODES = {
     main_door:     { x:  0.00, z:  0.00, name: 'Main Door' },
     hall_entry:    { x:  0.00, z: -1.20, name: 'Hall Entry' },
@@ -80,7 +85,7 @@
   };
 
   let NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
-  const saved = localStorage.getItem('house_ar_nodes_v1');
+  const saved = localStorage.getItem('house_ar_nodes_v2');
   if (saved) {
     try { Object.assign(NODES, JSON.parse(saved)); } catch (e) {}
   }
@@ -133,6 +138,7 @@
     return [NODES[startKey], NODES[goalKey]];
   }
 
+  // Three.js World-Locked Floor Scene
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 50);
 
@@ -145,18 +151,28 @@
   const worldRoot = new THREE.Group();
   scene.add(worldRoot);
 
+  // Build 3D Chevron pointing strictly along +Z (so Object3D.lookAt points the tip forward!)
+  function createFloorChevronGeometry() {
+    const geom = new THREE.BufferGeometry();
+    const vertices = new Float32Array([
+       0.00, 0.0,  0.24,  // Tip (+Z)
+      -0.18, 0.0, -0.14,  // Back-left
+       0.00, 0.0, -0.04,  // Inner notch
+
+       0.00, 0.0,  0.24,  // Tip (+Z)
+       0.00, 0.0, -0.04,  // Inner notch
+       0.18, 0.0, -0.14   // Back-right
+    ]);
+    geom.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+    geom.computeVertexNormals();
+    return geom;
+  }
+
   const POOL_SIZE = 5;
   const ARROW_SPACING = 0.55;
-  const arrowShape = new THREE.Shape();
-  arrowShape.moveTo(0, 0.22);
-  arrowShape.lineTo(-0.16, -0.14);
-  arrowShape.lineTo(0, -0.05);
-  arrowShape.lineTo(0.16, -0.14);
-  arrowShape.closePath();
-  const arrowGeo = new THREE.ShapeGeometry(arrowShape);
-  arrowGeo.rotateX(-Math.PI / 2);
-
+  const arrowGeo = createFloorChevronGeometry();
   const arrowPool = [];
+
   for (let i = 0; i < POOL_SIZE; i++) {
     const mat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
@@ -170,6 +186,7 @@
     arrowPool.push(mesh);
   }
 
+  // Destination Ring + Vertical Beacon
   const destGroup = new THREE.Group();
   const destRing = new THREE.Mesh(
     new THREE.RingGeometry(0.22, 0.38, 32),
@@ -188,19 +205,27 @@
 
   let forceFromMainDoor = false;
 
+  // Extract pure horizontal yaw from camera look direction (works regardless of phone tilt!)
+  function getHorizontalYaw(xrCam) {
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(xrCam.quaternion);
+    forward.y = 0;
+    if (forward.lengthSq() < 0.0001) return 0;
+    forward.normalize();
+    return Math.atan2(-forward.x, -forward.z);
+  }
+
   function recenterAtMainDoor() {
     const xrCam = renderer.xr.getCamera(camera);
     const camPos = new THREE.Vector3();
-    const camQuat = new THREE.Quaternion();
     xrCam.getWorldPosition(camPos);
-    xrCam.getWorldQuaternion(camQuat);
 
-    const euler = new THREE.Euler().setFromQuaternion(camQuat, 'YXZ');
+    const yaw = getHorizontalYaw(xrCam);
     worldRoot.position.set(camPos.x, 0, camPos.z);
-    worldRoot.rotation.set(0, euler.y, 0);
+    worldRoot.rotation.set(0, yaw, 0);
+    worldRoot.updateMatrixWorld(true);
     forceFromMainDoor = true;
 
-    statusEl.textContent = 'Main Door set! Walk forward.';
+    statusEl.textContent = 'Door locked! Walk forward.';
   }
 
   document.getElementById('calibrate-btn').addEventListener('click', () => {
@@ -209,19 +234,21 @@
     const xrCam = renderer.xr.getCamera(camera);
     const userWorld = new THREE.Vector3();
     xrCam.getWorldPosition(userWorld);
+
+    worldRoot.updateMatrixWorld(true);
     const userHouse = worldRoot.worldToLocal(userWorld.clone());
 
     NODES[destKey].x = Number(userHouse.x.toFixed(2));
     NODES[destKey].z = Number(userHouse.z.toFixed(2));
-    localStorage.setItem('house_ar_nodes_v1', JSON.stringify(NODES));
+    localStorage.setItem('house_ar_nodes_v2', JSON.stringify(NODES));
 
-    statusEl.textContent = 'Saved ' + NODES[destKey].name + ' (' + NODES[destKey].x + ', ' + NODES[destKey].z + ')!';
+    statusEl.textContent = 'Saved ' + NODES[destKey].name + '!';
   });
 
   document.getElementById('clear-cal-btn').addEventListener('click', () => {
-    localStorage.removeItem('house_ar_nodes_v1');
+    localStorage.removeItem('house_ar_nodes_v2');
     NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
-    statusEl.textContent = 'Reset to blueprint coordinates.';
+    statusEl.textContent = 'Cleared saved spots.';
   });
 
   document.getElementById('dest-select').addEventListener('change', () => {
@@ -239,7 +266,7 @@
 
   navigator.xr.isSessionSupported('immersive-ar').then((supported) => {
     if (!supported) {
-      statusEl.textContent = 'AR not supported on this browser.';
+      statusEl.textContent = 'AR not supported here.';
       startBtn.style.display = 'none';
       return;
     }
@@ -298,11 +325,15 @@
       const xrCam = renderer.xr.getCamera(camera);
       const userWorld = new THREE.Vector3();
       xrCam.getWorldPosition(userWorld);
+
+      worldRoot.updateMatrixWorld(true);
       const userHouse = worldRoot.worldToLocal(userWorld.clone());
 
       const destKey = document.getElementById('dest-select').value;
       const startKey = forceFromMainDoor ? 'main_door' : getNearestNodeKey(userHouse.x, userHouse.z);
       const routeNodes = findPath(startKey, destKey);
+
+      debugEl.textContent = 'Pos: (' + userHouse.x.toFixed(1) + 'm, ' + userHouse.z.toFixed(1) + 'm) | From: ' + startKey;
 
       const poly = [new THREE.Vector3(userHouse.x, 0.03, userHouse.z)];
       const startIdx = (routeNodes.length > 1 && startKey !== destKey) ? 1 : 0;
@@ -321,7 +352,11 @@
           const sample = aheadSamples[i];
           arrowPool[i].visible = true;
           arrowPool[i].position.copy(sample.pos);
-          arrowPool[i].lookAt(sample.lookTarget.x, 0.03, sample.lookTarget.z);
+
+          // Convert target to world space so Object3D.lookAt points the +Z tip accurately!
+          const worldTarget = worldRoot.localToWorld(new THREE.Vector3(sample.lookTarget.x, 0.03, sample.lookTarget.z));
+          arrowPool[i].lookAt(worldTarget);
+
           const pulse = 0.5 + 0.5 * Math.sin(t * 6 - i * 0.9);
           arrowPool[i].material.opacity = 0.4 + 0.6 * pulse;
         } else {
@@ -335,10 +370,10 @@
       destRing.scale.setScalar(1 + 0.15 * Math.sin(t * 4));
 
       if (totalRemDist <= 0.75) {
-        statusEl.textContent = 'ARRIVED at ' + finalNode.name + '!';
+        statusEl.textContent = 'ARRIVED: ' + finalNode.name;
         destRing.material.color.setHex(0x22c55e);
       } else {
-        statusEl.textContent = finalNode.name + ' - ' + totalRemDist.toFixed(1) + ' m';
+        statusEl.textContent = finalNode.name + ' (' + totalRemDist.toFixed(1) + ' m)';
         destRing.material.color.setHex(0x10b981);
       }
     }
