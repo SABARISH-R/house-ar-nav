@@ -25,6 +25,7 @@
       background: #10b981; color: #052e16; box-shadow: 0 8px 24px rgba(16,185,129,0.4);
     }
   </style>
+  <script src="three.min.js"></script>
 </head>
 <body>
 
@@ -46,28 +47,15 @@
 <button id="start-ar-btn">START AR</button>
 
 <script>
-// Dynamic loader with dual CDN fallback
-function loadThree(urls, callback) {
-  if (!urls.length) {
-    document.getElementById('status').textContent = 'Error: Could not download Three.js from CDNs.';
-    return;
-  }
-  const s = document.createElement('script');
-  s.src = urls[0];
-  s.onload = callback;
-  s.onerror = () => loadThree(urls.slice(1), callback);
-  document.head.appendChild(s);
-}
-
-const cdn1 = 'https://' + 'https://cloudflare.com';
-const cdn2 = 'https://' + 'cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js';
-
-loadThree([cdn1, cdn2], function () {
+(function () {
   const statusEl = document.getElementById('status');
   const startBtn = document.getElementById('start-ar-btn');
 
-  // 1. HOUSE WAYPOINT GRAPH (Meters relative to Main Door D)
-  // Forward into Hall = -Z | Left = -X | Right = +X
+  if (typeof THREE === 'undefined') {
+    statusEl.textContent = 'Error: Make sure three.min.js is uploaded in the same folder.';
+    return;
+  }
+
   const NODES = {
     main_door:     { x:  0.00, z:  0.00, name: 'Main Door (Start)' },
     hall_entry:    { x: -1.20, z: -0.90, name: 'Hall Entry' },
@@ -117,7 +105,6 @@ loadThree([cdn1, cdn2], function () {
     return [NODES[startKey], NODES[goalKey]];
   }
 
-  // 2. THREE.JS SCENE
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 50);
 
@@ -194,7 +181,6 @@ loadThree([cdn1, cdn2], function () {
   document.getElementById('dest-select').addEventListener('change', buildRouteVisuals);
   document.getElementById('recenter-btn').addEventListener('click', recenterAtMainDoor);
 
-  // 3. CHECK WEBXR SUPPORT & LAUNCH AR
   if (!navigator.xr) {
     statusEl.textContent = 'WebXR not supported here. Open in Google Chrome on Android.';
     startBtn.style.display = 'none';
@@ -231,7 +217,6 @@ loadThree([cdn1, cdn2], function () {
     }
   });
 
-  // 4. RENDER LOOP
   renderer.setAnimationLoop(() => {
     if (renderer.xr.isPresenting && currentWaypoints.length > 0) {
       const userWorld = new THREE.Vector3();
@@ -252,3 +237,16 @@ loadThree([cdn1, cdn2], function () {
       floatingArrow.position.copy(userWorld).add(forward);
       floatingArrow.position.y -= 0.25;
 
+      const targetWorld = worldRoot.localToWorld(new THREE.Vector3(target.x, userHouse.y - 0.25, target.z));
+      floatingArrow.lookAt(targetWorld);
+
+      statusEl.textContent = remDist < 0.9
+        ? `Arrived at ${finalDest.name}!`
+        : `To ${finalDest.name}: ${remDist.toFixed(1)} m remaining`;
+    }
+    renderer.render(scene, camera);
+  });
+})();
+</script>
+</body>
+</html>
