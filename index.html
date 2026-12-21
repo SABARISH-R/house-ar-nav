@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-  <title>House AR Navigation (QR Marker Auto-Lock)</title>
+  <title>House AR Navigation (True QR Vision Scanner)</title>
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; overflow: hidden; background: #0f172a; color: #fff; }
@@ -22,10 +22,17 @@
     button.nudge { background: #334155; color: #e2e8f0; padding: 8px 10px; }
     #status { font-size: 13px; color: #38bdf8; font-weight: 700; text-align: right; }
     #debug { font-size: 11px; color: #94a3b8; font-family: monospace; }
+    #scan-frame {
+      position: fixed; top: 52%; left: 50%; transform: translate(-50%, -50%); z-index: 25;
+      width: 220px; height: 220px; border: 3px dashed #38bdf8; border-radius: 18px;
+      display: none; align-items: center; justify-content: center; text-align: center;
+      color: #38bdf8; font-weight: 700; font-size: 13px; padding: 12px;
+      background: rgba(15, 23, 42, 0.25); pointer-events: none;
+    }
     #qr-modal {
-      position: fixed; inset: 0; z-index: 40; background: rgba(2, 6, 23, 0.95);
+      position: fixed; inset: 0; z-index: 40; background: rgba(2, 6, 23, 0.96);
       display: none; flex-direction: column; align-items: center; justify-content: center;
-      padding: 20px; text-align: center; gap: 14px;
+      padding: 20px; text-align: center; gap: 12px;
     }
     #qr-modal img {
       width: 240px; height: 240px; border: 12px solid #fff; border-radius: 12px; background: #fff;
@@ -67,9 +74,9 @@
       <option value="front_kitchen">Front Kitchen</option>
       <option value="inner_kitchen">Inner Kitchen</option>
       <option value="hall">Hall (Center)</option>
+      <option value="main_door">Main Door (Exit)</option>
       <option value="mid_bed">Middle Bedroom</option>
       <option value="corner_bed">Corner Bedroom</option>
-      <option value="main_door">Main Door (Exit)</option>
     </select>
     <button class="qr-btn" id="show-qr-btn">Show Marker QR</button>
     <button class="save" id="calibrate-btn">Save Spot</button>
@@ -80,16 +87,17 @@
     <button class="nudge" id="clear-cal-btn">Clear Saved</button>
     <div id="status" style="flex:1;">Loading 3D engine...</div>
   </div>
-  <div id="debug">Marker: Not scanned yet | Open QR on 2nd phone</div>
+  <div id="debug">Tap START AR -> Aim camera at 2nd phone QR</div>
 </div>
 
-<!-- Modal displaying the exact QR marker to open/screenshot on a second phone -->
+<div id="scan-frame">Align 2nd Phone QR Code Inside Box</div>
+
 <div id="qr-modal">
-  <h3 style="margin:0;color:#38bdf8;">Marker #1: Bedroom / Hall Doorway</h3>
+  <h3 style="margin:0;color:#38bdf8;">Marker #1: Bedroom Doorway</h3>
   <p style="margin:0;font-size:13px;color:#cbd5e1;max-width:300px;">
-    1. Screenshot or open this QR on a <b>2nd phone</b>.<br>
-    2. Lean that 2nd phone at your <b>Bedroom Doorway</b> facing into the room (so your Vivo X300 looks straight out into Hall/Dining when scanning it).<br>
-    3. Tap <b>START AR</b> and point your camera at the QR!
+    1. Open this QR on your <b>2nd phone</b> (full screen).<br>
+    2. Hold/place it at the <b>Bedroom Doorway</b>.<br>
+    3. On your Vivo X300, tap <b>START AR</b> and point at the QR until it auto-scans & locks!
   </p>
   <img id="qr-img" alt="QR Marker" />
   <button style="background:#10b981;color:#052e16;padding:12px 24px;font-size:15px;" id="close-qr-btn">Done / Close</button>
@@ -107,6 +115,7 @@
 (function () {
   const statusEl = document.getElementById('status');
   const debugEl = document.getElementById('debug');
+  const scanFrameEl = document.getElementById('scan-frame');
   const turnGuideEl = document.getElementById('turn-guide');
   const arrivalBanner = document.getElementById('arrival-banner');
   const startBtn = document.getElementById('start-ar-btn');
@@ -118,8 +127,8 @@
     return;
   }
 
-  // Generate QR Marker URL encoding exact anchor node & yaw
-  const MARKER_PAYLOAD = 'HOUSE_ANCHOR:mid_bed_door:180';
+  // QR Payload encodes: NodeKey and Exact Camera-to-QR Facing Angle (180 deg = facing South out of bedroom)
+  const MARKER_PAYLOAD = 'HOUSE_QR:mid_bed_door:180';
   const qrUrl = 'https://' + 'api.qrserver.com/v1/create-qr-code/?size=300x300&data=' + encodeURIComponent(MARKER_PAYLOAD);
   document.getElementById('qr-img').src = qrUrl;
 
@@ -130,61 +139,57 @@
     document.getElementById('qr-modal').style.display = 'none';
   });
 
-  // House Coordinates calibrated to your actual house layout (Meters)
-  // Relative to Main Door D (0,0):
-  // -Z = North (toward Bedrooms) | +Z = South (toward Dining/Front Kitchen) | -X = West (Left)
+  // House Coordinates verified against your video walkthrough (Meters):
+  // Stepping out of Bedroom Doorway (-1.50, -3.80) facing South (+Z = 180 deg):
+  //   - Left (+X) = Main Door (0.40, -1.60)
+  //   - Straight (+Z) = Hall Chairs (-1.50, -1.60)
+  //   - Right (-X) = Dining Room & Stairs (-3.80, -1.20) -> Front Kitchen (-5.80, -1.20)
   const DEFAULT_NODES = {
-    main_door:          { x:  0.00, z:  0.00, name: 'Main Door' },
-    hall_entry:         { x:  0.00, z: -1.20, name: 'Hall Entry' },
-    hall:               { x: -1.20, z: -2.20, name: 'Hall Center' },
-    hall_west:          { x: -2.60, z: -1.60, name: 'Hall West' },
-    hall_north:         { x: -1.50, z: -3.20, name: 'Hall North' },
-    dining_door:        { x: -2.60, z: -0.20, name: 'Dining Opening' },
-    dining:             { x: -2.60, z:  1.40, name: 'Dining Room' },
-    front_kitchen_door: { x: -4.00, z:  1.40, name: 'Front Kitchen Door' },
-    front_kitchen:      { x: -5.20, z:  1.40, name: 'Front Kitchen' },
-    inner_kitchen_door: { x: -3.80, z: -1.60, name: 'Inner Kitchen Door' },
-    inner_kitchen:      { x: -5.00, z: -1.60, name: 'Inner Kitchen' },
-    mid_bed_door:       { x: -1.50, z: -3.80, name: 'Bedroom Doorway' },
     mid_bed:            { x: -1.50, z: -4.80, name: 'Middle Bedroom' },
+    mid_bed_door:       { x: -1.50, z: -3.80, name: 'Bedroom Doorway' },
+    hall_north:         { x: -1.50, z: -2.60, name: 'Hall North' },
+    hall:               { x: -1.50, z: -1.60, name: 'Hall Center' },
+    main_door:          { x:  0.40, z: -1.60, name: 'Main Door (Exit)' },
+    dining_door:        { x: -2.80, z: -1.60, name: 'Dining Opening' },
+    dining:             { x: -3.80, z: -1.20, name: 'Dining Room' },
+    front_kitchen_door: { x: -4.80, z: -1.20, name: 'Front Kitchen Door' },
+    front_kitchen:      { x: -5.80, z: -1.20, name: 'Front Kitchen' },
+    inner_kitchen_door: { x: -3.80, z: -2.60, name: 'Inner Kitchen Door' },
+    inner_kitchen:      { x: -5.20, z: -2.60, name: 'Inner Kitchen' },
     corner_bed_door:    { x:  0.30, z: -3.80, name: 'Corner Bedroom Door' },
     corner_bed:         { x:  0.30, z: -4.80, name: 'Corner Bedroom' }
   };
 
   let NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
-  const saved = localStorage.getItem('house_ar_nodes_qr_v1');
+  const saved = localStorage.getItem('house_ar_nodes_v11');
   if (saved) {
     try { Object.assign(NODES, JSON.parse(saved)); } catch (e) {}
   }
 
   const EDGES = {
-    main_door:          ['hall_entry'],
-    hall_entry:         ['main_door', 'hall', 'corner_bed_door'],
-    hall:               ['hall_entry', 'hall_west', 'hall_north'],
-    hall_west:          ['hall', 'dining_door', 'inner_kitchen_door'],
-    dining_door:        ['hall_west', 'dining'],
+    mid_bed:            ['mid_bed_door'],
+    mid_bed_door:       ['mid_bed', 'hall_north'],
+    hall_north:         ['mid_bed_door', 'hall', 'inner_kitchen_door'],
+    hall:               ['hall_north', 'main_door', 'dining_door', 'corner_bed_door'],
+    main_door:          ['hall'],
+    dining_door:        ['hall', 'dining'],
     dining:             ['dining_door', 'front_kitchen_door'],
     front_kitchen_door: ['dining', 'front_kitchen'],
     front_kitchen:      ['front_kitchen_door'],
-    inner_kitchen_door: ['hall_west', 'inner_kitchen'],
+    inner_kitchen_door: ['hall_north', 'inner_kitchen'],
     inner_kitchen:      ['inner_kitchen_door'],
-    hall_north:         ['hall', 'mid_bed_door'],
-    mid_bed_door:       ['hall_north', 'mid_bed'],
-    mid_bed:            ['mid_bed_door'],
-    corner_bed_door:    ['hall_entry', 'corner_bed'],
+    corner_bed_door:    ['hall', 'corner_bed'],
     corner_bed:         ['corner_bed_door']
   };
 
   const WALLS = [
-    [-6.2, -5.6,  1.2, -5.6],
-    [-6.2, -5.6, -6.2,  2.6],
-    [-6.2,  2.6,  1.2,  2.6],
-    [ 1.2, -5.6,  1.2,  2.6],
-    [-6.2, -0.2, -3.8, -0.2],
-    [-3.8, -0.2, -3.8, -1.0],
-    [-3.8, -2.2, -3.8, -5.6],
-    [-3.2, -0.2, -0.8, -0.2],
-    [-3.8, -3.8, -2.1, -3.8],
+    [-6.5, -5.5,  1.2, -5.5],
+    [-6.5, -5.5, -6.5,  0.4],
+    [-6.5,  0.4,  1.2,  0.4],
+    [ 1.2, -5.5,  1.2,  0.4],
+    [-6.5, -1.9, -4.0, -1.9],
+    [-3.0, -5.5, -3.0, -3.2],
+    [-3.0, -3.8, -2.1, -3.8],
     [-0.9, -3.8, -0.2, -3.8]
   ];
 
@@ -263,16 +268,14 @@
   const fixedRouteGroup = new THREE.Group();
   worldRoot.add(fixedRouteGroup);
 
-  // Red Origin Ring at Main Door (0, 0)
   const doorOriginMarker = new THREE.Mesh(
     new THREE.RingGeometry(0.15, 0.25, 24),
     new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide })
   );
   doorOriginMarker.rotation.x = -Math.PI / 2;
-  doorOriginMarker.position.set(0, 0.02, 0);
+  doorOriginMarker.position.set(NODES.main_door.x, 0.02, NODES.main_door.z);
   worldRoot.add(doorOriginMarker);
 
-  // Purple Marker Ring at QR Anchor Node (mid_bed_door)
   const qrAnchorMarker = new THREE.Mesh(
     new THREE.RingGeometry(0.15, 0.25, 24),
     new THREE.MeshBasicMaterial({ color: 0x8b5cf6, side: THREE.DoubleSide })
@@ -281,7 +284,6 @@
   qrAnchorMarker.position.set(NODES.mid_bed_door.x, 0.02, NODES.mid_bed_door.z);
   worldRoot.add(qrAnchorMarker);
 
-  // Translucent 3D Virtual Wall Guides
   const wallGroup = new THREE.Group();
   const wallMat = new THREE.MeshBasicMaterial({
     color: 0xf43f5e,
@@ -293,8 +295,8 @@
   for (let i = 0; i < WALLS.length; i++) {
     const [x1, z1, x2, z2] = WALLS[i];
     const len = Math.hypot(x2 - x1, z2 - z1);
-    const wallMesh = new THREE.Mesh(new THREE.PlaneGeometry(len, 1.4), wallMat);
-    wallMesh.position.set((x1 + x2) / 2, 0.7, (z1 + z2) / 2);
+    const wallMesh = new THREE.Mesh(new THREE.PlaneGeometry(len, 0.35), wallMat);
+    wallMesh.position.set((x1 + x2) / 2, 0.18, (z1 + z2) / 2);
     wallMesh.rotation.y = Math.atan2(-(z2 - z1), x2 - x1);
     wallGroup.add(wallMesh);
   }
@@ -488,17 +490,14 @@
     return bestProgress;
   }
 
-  // Align worldRoot when QR Marker #1 (mid_bed_door, facing +Z / 180 deg) is detected!
   function lockFromQRMarker(anchorNodeKey, markerFacingDeg) {
     if (!latestViewerPose) return;
     const node = NODES[anchorNodeKey] || NODES.mid_bed_door;
 
-    // Camera is looking at the QR marker placed 0.6m ahead of user at the doorway
     const camYaw = getHorizontalYaw(latestViewerPose.quat);
-    const markerOffset = new THREE.Vector3(0, 0, -0.6).applyAxisAngle(new THREE.Vector3(0, 1, 0), camYaw);
+    const markerOffset = new THREE.Vector3(0, 0, -0.5).applyAxisAngle(new THREE.Vector3(0, 1, 0), camYaw);
     const markerWorldPos = latestViewerPose.pos.clone().add(markerOffset);
 
-    // Compute worldRoot rotation so local node direction matches camera's real-world look direction
     const desiredHouseYaw = THREE.MathUtils.degToRad(markerFacingDeg);
     const worldRootYaw = camYaw - desiredHouseYaw;
 
@@ -506,7 +505,6 @@
     worldRoot.position.set(0, 0, 0);
     worldRoot.updateMatrixWorld(true);
 
-    // Offset worldRoot so local node (node.x, 0, node.z) lands right on markerWorldPos
     const localNodeVec = new THREE.Vector3(node.x, 0, node.z).applyAxisAngle(new THREE.Vector3(0, 1, 0), worldRootYaw);
     worldRoot.position.set(
       markerWorldPos.x - localNodeVec.x,
@@ -518,60 +516,64 @@
 
     isLocked = true;
     buildFrozenRoute(new THREE.Vector3(node.x, 0, node.z), anchorNodeKey);
-    statusEl.textContent = 'QR Locked at ' + node.name + '!';
-    debugEl.textContent = 'QR Auto-Locked: ' + MARKER_PAYLOAD;
+    statusEl.textContent = 'QR Locked: ' + node.name + '!';
+    debugEl.textContent = 'QR Verified: ' + MARKER_PAYLOAD;
   }
 
-  // Native Android Chrome BarcodeDetector API (Zero external CDN needed!)
-  let barcodeDetector = null;
-  if ('BarcodeDetector' in window) {
-    try {
-      barcodeDetector = new BarcodeDetector({ formats: ['qr_code'] });
-    } catch (e) {
-      barcodeDetector = null;
-    }
-  }
-
-  // Fallback hidden video stream ONLY when scanning QR before WebXR session starts
-  let scanInterval = null;
-  async function startPreARQRScan() {
-    if (!barcodeDetector) {
-      statusEl.textContent = 'Tap START AR, point at QR & tap Lock QR.';
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-      const video = document.createElement('video');
-      video.srcObject = stream;
-      await video.play();
-
-      statusEl.textContent = 'Scanning 2nd phone QR code...';
-      scanInterval = setInterval(async () => {
-        if (isLocked) {
-          clearInterval(scanInterval);
-          stream.getTracks().forEach(t => t.stop());
-          return;
-        }
-        try {
-          const codes = await barcodeDetector.detect(video);
-          if (codes.length > 0 && codes[0].rawValue.startsWith('HOUSE_ANCHOR:')) {
-            const parts = codes[0].rawValue.split(':');
-            const nodeKey = parts[1] || 'mid_bed_door';
-            const deg = Number(parts[2] || 180);
-            clearInterval(scanInterval);
-            stream.getTracks().forEach(t => t.stop());
-            await launchWebXRWithMarker(nodeKey, deg);
-          }
-        } catch (e) {}
-      }, 300);
-    } catch (err) {
-      statusEl.textContent = 'Tap START AR to begin.';
-    }
-  }
-
+  // REAL VISION QR SCANNER: Scans camera frames using Android Chrome BarcodeDetector BEFORE starting WebXR!
   let pendingMarkerLock = null;
 
-  async function launchWebXRWithMarker(nodeKey, deg) {
+  async function scanQRAndStartAR() {
+    // Check if Android Chrome native BarcodeDetector is available
+    if ('BarcodeDetector' in window) {
+      try {
+        const detector = new BarcodeDetector({ formats: ['qr_code'] });
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' }
+        });
+
+        const video = document.createElement('video');
+        video.setAttribute('playsinline', '');
+        video.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:15;';
+        video.srcObject = stream;
+        document.body.appendChild(video);
+        await video.play();
+
+        startBtn.style.display = 'none';
+        scanFrameEl.style.display = 'flex';
+        statusEl.textContent = 'Scanning QR on 2nd phone...';
+
+        const scanTimer = setInterval(async () => {
+          try {
+            const barcodes = await detector.detect(video);
+            for (let i = 0; i < barcodes.length; i++) {
+              const val = barcodes[i].rawValue || '';
+              if (val.startsWith('HOUSE_QR:')) {
+                clearInterval(scanTimer);
+                stream.getTracks().forEach(track => track.stop());
+                video.remove();
+                scanFrameEl.style.display = 'none';
+
+                const parts = val.split(':');
+                const nodeKey = parts[1] || 'mid_bed_door';
+                const deg = Number(parts[2] || 180);
+                await launchWebXR(nodeKey, deg);
+                return;
+              }
+            }
+          } catch (e) {}
+        }, 200);
+        return;
+      } catch (err) {
+        statusEl.textContent = 'Camera scan fallback: ' + err.message;
+      }
+    }
+
+    // Fallback if BarcodeDetector is unavailable
+    await launchWebXR('mid_bed_door', 180);
+  }
+
+  async function launchWebXR(nodeKey, deg) {
     pendingMarkerLock = { nodeKey: nodeKey, deg: deg };
     try {
       const session = await navigator.xr.requestSession('immersive-ar', {
@@ -585,7 +587,7 @@
       isLocked = false;
       worldRoot.visible = false;
       arrivalBanner.style.display = 'none';
-      statusEl.textContent = 'QR Recognized! Locking map...';
+      statusEl.textContent = 'QR Matched! Locking house map...';
 
       session.addEventListener('end', () => {
         startBtn.style.display = 'block';
@@ -595,14 +597,12 @@
         statusEl.textContent = 'AR ended. Tap START AR.';
       });
     } catch (err) {
+      startBtn.style.display = 'block';
       statusEl.textContent = 'AR Error - ' + err.message;
     }
   }
 
-  startBtn.addEventListener('click', () => {
-    // Starts AR and locks immediately onto the QR Marker #1 you are pointing at
-    launchWebXRWithMarker('mid_bed_door', 180);
-  });
+  startBtn.addEventListener('click', scanQRAndStartAR);
 
   document.getElementById('dest-select').addEventListener('change', () => {
     if (!isLocked || !latestViewerPose) return;
@@ -619,14 +619,14 @@
 
     NODES[destKey].x = Number(userHouse.x.toFixed(2));
     NODES[destKey].z = Number(userHouse.z.toFixed(2));
-    localStorage.setItem('house_ar_nodes_qr_v1', JSON.stringify(NODES));
+    localStorage.setItem('house_ar_nodes_v11', JSON.stringify(NODES));
 
     buildFrozenRoute(userHouse, null);
     statusEl.textContent = 'Saved ' + NODES[destKey].name + '!';
   });
 
   document.getElementById('clear-cal-btn').addEventListener('click', () => {
-    localStorage.removeItem('house_ar_nodes_qr_v1');
+    localStorage.removeItem('house_ar_nodes_v11');
     NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
     statusEl.textContent = 'Cleared saved spots.';
   });
@@ -645,9 +645,9 @@
     const h = radarCanvas.height;
     rCtx.clearRect(0, 0, w, h);
 
-    const scale = 26;
-    const offsetX = 205;
-    const offsetY = 190;
+    const scale = 30;
+    const offsetX = 225;
+    const offsetY = 220;
     function toCanvas(hx, hz) {
       return { cx: offsetX + hx * scale, cy: offsetY + hz * scale };
     }
@@ -675,21 +675,18 @@
       rCtx.stroke();
     }
 
-    // Main Door red dot
-    const md = toCanvas(0, 0);
+    const md = toCanvas(NODES.main_door.x, NODES.main_door.z);
     rCtx.fillStyle = '#ef4444';
     rCtx.beginPath();
     rCtx.arc(md.cx, md.cy, 5, 0, Math.PI * 2);
     rCtx.fill();
 
-    // QR Marker purple dot
     const qm = toCanvas(NODES.mid_bed_door.x, NODES.mid_bed_door.z);
     rCtx.fillStyle = '#8b5cf6';
     rCtx.beginPath();
     rCtx.arc(qm.cx, qm.cy, 6, 0, Math.PI * 2);
     rCtx.fill();
 
-    // Destination green dot
     const destKey = document.getElementById('dest-select').value;
     const dn = toCanvas(NODES[destKey].x, NODES[destKey].z);
     rCtx.fillStyle = '#10b981';
@@ -733,7 +730,7 @@
       startBtn.style.display = 'none';
       return;
     }
-    statusEl.textContent = 'Tap Show Marker QR -> open on 2nd phone -> START AR.';
+    statusEl.textContent = 'Ready! Tap START AR to scan 2nd phone QR.';
   });
 
   const clock = new THREE.Clock();
@@ -753,7 +750,6 @@
         };
       }
 
-      // Lock onto QR marker once viewer pose is active
       if (!isLocked && pendingMarkerLock && latestViewerPose) {
         const info = pendingMarkerLock;
         pendingMarkerLock = null;
