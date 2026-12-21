@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-  <title>House AR Navigation + Wall Guidance</title>
+  <title>House AR Navigation (QR Marker Auto-Lock)</title>
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; overflow: hidden; background: #0f172a; color: #fff; }
@@ -17,11 +17,19 @@
       padding: 8px 10px; border-radius: 8px; border: none; font-size: 12px; font-weight: 600;
     }
     select { flex: 1; background: #1e293b; color: #fff; border: 1px solid #334155; }
-    button.primary { background: #10b981; color: #052e16; }
+    button.qr-btn { background: #8b5cf6; color: #fff; }
     button.save { background: #f59e0b; color: #1e1b4b; }
     button.nudge { background: #334155; color: #e2e8f0; padding: 8px 10px; }
     #status { font-size: 13px; color: #38bdf8; font-weight: 700; text-align: right; }
     #debug { font-size: 11px; color: #94a3b8; font-family: monospace; }
+    #qr-modal {
+      position: fixed; inset: 0; z-index: 40; background: rgba(2, 6, 23, 0.95);
+      display: none; flex-direction: column; align-items: center; justify-content: center;
+      padding: 20px; text-align: center; gap: 14px;
+    }
+    #qr-modal img {
+      width: 240px; height: 240px; border: 12px solid #fff; border-radius: 12px; background: #fff;
+    }
     #turn-guide {
       position: fixed; bottom: 24px; left: 16px; z-index: 25;
       background: rgba(15, 23, 42, 0.92); border: 2px solid #f59e0b;
@@ -55,15 +63,15 @@
 <div id="hud">
   <div class="row">
     <select id="dest-select">
-      <option value="hall">Hall (Center)</option>
       <option value="dining">Dining Room</option>
       <option value="front_kitchen">Front Kitchen</option>
       <option value="inner_kitchen">Inner Kitchen</option>
+      <option value="hall">Hall (Center)</option>
       <option value="mid_bed">Middle Bedroom</option>
       <option value="corner_bed">Corner Bedroom</option>
       <option value="main_door">Main Door (Exit)</option>
     </select>
-    <button class="primary" id="lock-entrance-btn">Towards Entrance</button>
+    <button class="qr-btn" id="show-qr-btn">Show Marker QR</button>
     <button class="save" id="calibrate-btn">Save Spot</button>
   </div>
   <div class="row">
@@ -72,7 +80,19 @@
     <button class="nudge" id="clear-cal-btn">Clear Saved</button>
     <div id="status" style="flex:1;">Loading 3D engine...</div>
   </div>
-  <div id="debug">Pos: (0.0m, 0.0m) | Route: Waiting</div>
+  <div id="debug">Marker: Not scanned yet | Open QR on 2nd phone</div>
+</div>
+
+<!-- Modal displaying the exact QR marker to open/screenshot on a second phone -->
+<div id="qr-modal">
+  <h3 style="margin:0;color:#38bdf8;">Marker #1: Bedroom / Hall Doorway</h3>
+  <p style="margin:0;font-size:13px;color:#cbd5e1;max-width:300px;">
+    1. Screenshot or open this QR on a <b>2nd phone</b>.<br>
+    2. Lean that 2nd phone at your <b>Bedroom Doorway</b> facing into the room (so your Vivo X300 looks straight out into Hall/Dining when scanning it).<br>
+    3. Tap <b>START AR</b> and point your camera at the QR!
+  </p>
+  <img id="qr-img" alt="QR Marker" />
+  <button style="background:#10b981;color:#052e16;padding:12px 24px;font-size:15px;" id="close-qr-btn">Done / Close</button>
 </div>
 
 <div id="turn-guide">TURN AROUND ↻</div>
@@ -98,33 +118,45 @@
     return;
   }
 
-  // Exact Blueprint Coordinates (Meters relative to Main Door D at 0,0)
-  // Forward into Hall = -Z | Left = -X | Right = +X
+  // Generate QR Marker URL encoding exact anchor node & yaw
+  const MARKER_PAYLOAD = 'HOUSE_ANCHOR:mid_bed_door:180';
+  const qrUrl = 'https://' + 'api.qrserver.com/v1/create-qr-code/?size=300x300&data=' + encodeURIComponent(MARKER_PAYLOAD);
+  document.getElementById('qr-img').src = qrUrl;
+
+  document.getElementById('show-qr-btn').addEventListener('click', () => {
+    document.getElementById('qr-modal').style.display = 'flex';
+  });
+  document.getElementById('close-qr-btn').addEventListener('click', () => {
+    document.getElementById('qr-modal').style.display = 'none';
+  });
+
+  // House Coordinates calibrated to your actual house layout (Meters)
+  // Relative to Main Door D (0,0):
+  // -Z = North (toward Bedrooms) | +Z = South (toward Dining/Front Kitchen) | -X = West (Left)
   const DEFAULT_NODES = {
     main_door:          { x:  0.00, z:  0.00, name: 'Main Door' },
     hall_entry:         { x:  0.00, z: -1.20, name: 'Hall Entry' },
-    hall:               { x: -0.60, z: -2.60, name: 'Hall Center' },
-    hall_west:          { x: -2.40, z: -2.20, name: 'Hall West' },
-    hall_north:         { x: -1.20, z: -3.60, name: 'Hall North' },
-    dining_door:        { x: -2.60, z: -0.60, name: 'Dining Opening' },
-    dining:             { x: -3.20, z:  1.20, name: 'Dining Room' },
-    front_kitchen_door: { x: -4.40, z:  1.20, name: 'Front Kitchen Door' },
-    front_kitchen:      { x: -5.60, z:  1.20, name: 'Front Kitchen' },
-    inner_kitchen_door: { x: -4.20, z: -1.80, name: 'Inner Kitchen Door' },
-    inner_kitchen:      { x: -5.20, z: -1.80, name: 'Inner Kitchen' },
-    mid_bed_door:       { x: -1.50, z: -4.00, name: 'Middle Bedroom Door' },
-    mid_bed:            { x: -1.60, z: -5.00, name: 'Middle Bedroom' },
+    hall:               { x: -1.20, z: -2.20, name: 'Hall Center' },
+    hall_west:          { x: -2.60, z: -1.60, name: 'Hall West' },
+    hall_north:         { x: -1.50, z: -3.20, name: 'Hall North' },
+    dining_door:        { x: -2.60, z: -0.20, name: 'Dining Opening' },
+    dining:             { x: -2.60, z:  1.40, name: 'Dining Room' },
+    front_kitchen_door: { x: -4.00, z:  1.40, name: 'Front Kitchen Door' },
+    front_kitchen:      { x: -5.20, z:  1.40, name: 'Front Kitchen' },
+    inner_kitchen_door: { x: -3.80, z: -1.60, name: 'Inner Kitchen Door' },
+    inner_kitchen:      { x: -5.00, z: -1.60, name: 'Inner Kitchen' },
+    mid_bed_door:       { x: -1.50, z: -3.80, name: 'Bedroom Doorway' },
+    mid_bed:            { x: -1.50, z: -4.80, name: 'Middle Bedroom' },
     corner_bed_door:    { x:  0.30, z: -3.80, name: 'Corner Bedroom Door' },
-    corner_bed:         { x:  0.40, z: -4.80, name: 'Corner Bedroom' }
+    corner_bed:         { x:  0.30, z: -4.80, name: 'Corner Bedroom' }
   };
 
   let NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
-  const saved = localStorage.getItem('house_ar_nodes_v8');
+  const saved = localStorage.getItem('house_ar_nodes_qr_v1');
   if (saved) {
     try { Object.assign(NODES, JSON.parse(saved)); } catch (e) {}
   }
 
-  // Doorway-enforced graph: Front Kitchen <-> Inner Kitchen MUST pass through Dining & Hall West (never through the dividing wall!)
   const EDGES = {
     main_door:          ['hall_entry'],
     hall_entry:         ['main_door', 'hall', 'corner_bed_door'],
@@ -143,24 +175,22 @@
     corner_bed:         ['corner_bed_door']
   };
 
-  // Virtual Wall Segments [x1, z1, x2, z2] to block wrong openings & visualize layout on radar
   const WALLS = [
-    [-6.6, -5.8,  1.2, -5.8], // Back exterior wall
-    [-6.6, -5.8, -6.6,  2.6], // Left exterior wall
-    [-6.6,  2.6,  1.2,  2.6], // Front exterior wall
-    [ 1.2, -5.8,  1.2,  2.6], // Right exterior wall
-    [-6.6, -0.2, -3.9, -0.2], // Wall dividing Front Kitchen & Inner Kitchen (NO direct door!)
-    [-3.9, -0.2, -3.9, -1.2], // Inner Kitchen east wall
-    [-3.9, -2.5, -3.9, -5.8], // Inner Kitchen / Wash wall
-    [-3.2, -0.2, -0.8, -0.2], // Wall between Hall & Dining (opening at x=-2.6)
-    [-3.9, -3.8, -2.0, -3.8], // Bedroom south wall left
-    [-0.9, -3.8,  0.0, -3.8]  // Bedroom south wall right
+    [-6.2, -5.6,  1.2, -5.6],
+    [-6.2, -5.6, -6.2,  2.6],
+    [-6.2,  2.6,  1.2,  2.6],
+    [ 1.2, -5.6,  1.2,  2.6],
+    [-6.2, -0.2, -3.8, -0.2],
+    [-3.8, -0.2, -3.8, -1.0],
+    [-3.8, -2.2, -3.8, -5.6],
+    [-3.2, -0.2, -0.8, -0.2],
+    [-3.8, -3.8, -2.1, -3.8],
+    [-0.9, -3.8, -0.2, -3.8]
   ];
 
-  // Find closest point ON ANY WALKABLE CORRIDOR EDGE (prevents snapping to a node behind a wall!)
   function getClosestWalkableAnchor(ux, uz) {
     let bestPoint = new THREE.Vector3(ux, 0, uz);
-    let bestNodeKey = 'main_door';
+    let bestNodeKey = 'mid_bed_door';
     let minSqDist = Infinity;
 
     const keys = Object.keys(EDGES);
@@ -230,7 +260,6 @@
   worldRoot.visible = false;
   scene.add(worldRoot);
 
-  // Frozen route container (NEVER moves or shifts once locked!)
   const fixedRouteGroup = new THREE.Group();
   worldRoot.add(fixedRouteGroup);
 
@@ -243,7 +272,16 @@
   doorOriginMarker.position.set(0, 0.02, 0);
   worldRoot.add(doorOriginMarker);
 
-  // Translucent 3D Virtual Wall Barriers (Visual guide so first-time users never walk into open non-doorway spaces!)
+  // Purple Marker Ring at QR Anchor Node (mid_bed_door)
+  const qrAnchorMarker = new THREE.Mesh(
+    new THREE.RingGeometry(0.15, 0.25, 24),
+    new THREE.MeshBasicMaterial({ color: 0x8b5cf6, side: THREE.DoubleSide })
+  );
+  qrAnchorMarker.rotation.x = -Math.PI / 2;
+  qrAnchorMarker.position.set(NODES.mid_bed_door.x, 0.02, NODES.mid_bed_door.z);
+  worldRoot.add(qrAnchorMarker);
+
+  // Translucent 3D Virtual Wall Guides
   const wallGroup = new THREE.Group();
   const wallMat = new THREE.MeshBasicMaterial({
     color: 0xf43f5e,
@@ -264,7 +302,7 @@
 
   const ARROW_HEIGHT = 0.85;
   const ARROW_SPACING = 0.50;
-  const VISIBLE_AHEAD_DIST = 2.5;
+  const VISIBLE_AHEAD_DIST = 2.6;
 
   function create3DArrowGeometry() {
     const geom = new THREE.BufferGeometry();
@@ -284,7 +322,6 @@
 
   const arrowGeo = create3DArrowGeometry();
 
-  // Destination Ring + Beacon
   const destGroup = new THREE.Group();
   const destRing = new THREE.Mesh(
     new THREE.RingGeometry(0.24, 0.42, 32),
@@ -307,7 +344,7 @@
   let fixedArrows = [];
   let totalRouteLength = 0;
   let maxProgressDist = 0;
-  let currentStartLabel = 'Main Door';
+  let currentStartLabel = 'Bedroom Doorway';
 
   function getHorizontalYaw(quat) {
     const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(quat);
@@ -320,8 +357,7 @@
     return Math.atan2(-forward.x, -forward.z);
   }
 
-  // Build and FREEZE route from user's exact room/corridor position
-  function buildFrozenRoute(userLocalPos, useMainDoorOrigin) {
+  function buildFrozenRoute(userLocalPos, forcedStartKey) {
     while (fixedRouteGroup.children.length) {
       fixedRouteGroup.remove(fixedRouteGroup.children[0]);
     }
@@ -332,20 +368,17 @@
     arrivalBanner.style.display = 'none';
 
     const destKey = document.getElementById('dest-select').value;
-    let startKey = 'main_door';
-    let startPt = new THREE.Vector3(0, ARROW_HEIGHT, 0);
+    let startKey = forcedStartKey;
 
-    if (!useMainDoorOrigin) {
+    if (!startKey) {
       const snap = getClosestWalkableAnchor(userLocalPos.x, userLocalPos.z);
       startKey = snap.nearestKey;
-      // Start exactly where user is standing, then connect to the snapped corridor anchor so path never cuts through walls!
       fixedPolyline.push(new THREE.Vector3(userLocalPos.x, ARROW_HEIGHT, userLocalPos.z));
       if (Math.hypot(userLocalPos.x - snap.point.x, userLocalPos.z - snap.point.z) > 0.25) {
         fixedPolyline.push(new THREE.Vector3(snap.point.x, ARROW_HEIGHT, snap.point.z));
       }
-      startPt = snap.point;
     } else {
-      fixedPolyline.push(startPt);
+      fixedPolyline.push(new THREE.Vector3(NODES[startKey].x, ARROW_HEIGHT, NODES[startKey].z));
     }
 
     currentStartLabel = NODES[startKey].name;
@@ -359,7 +392,6 @@
       }
     }
 
-    // Ensure exact destination coordinate is the final point
     const finalNode = NODES[destKey];
     const lastPt = fixedPolyline[fixedPolyline.length - 1];
     if (Math.hypot(finalNode.x - lastPt.x, finalNode.z - lastPt.z) > 0.05) {
@@ -368,7 +400,6 @@
 
     worldRoot.updateMatrixWorld(true);
 
-    // Spawn fixed 3D arrows along the frozen polyline
     let distAccum = 0;
     let nextArrowDist = 0.40;
 
@@ -409,7 +440,6 @@
     }
 
     totalRouteLength = distAccum;
-
     destGroup.visible = true;
     destGroup.position.set(finalNode.x, 0.02, finalNode.z);
   }
@@ -458,31 +488,127 @@
     return bestProgress;
   }
 
-  function lockTowardsEntrance() {
-    if (!latestViewerPose) {
-      statusEl.textContent = 'Move phone slowly over floor first!';
-      return;
-    }
+  // Align worldRoot when QR Marker #1 (mid_bed_door, facing +Z / 180 deg) is detected!
+  function lockFromQRMarker(anchorNodeKey, markerFacingDeg) {
+    if (!latestViewerPose) return;
+    const node = NODES[anchorNodeKey] || NODES.mid_bed_door;
 
-    const yaw = getHorizontalYaw(latestViewerPose.quat);
-    worldRoot.position.set(latestViewerPose.pos.x, 0, latestViewerPose.pos.z);
-    worldRoot.rotation.set(0, yaw, 0);
+    // Camera is looking at the QR marker placed 0.6m ahead of user at the doorway
+    const camYaw = getHorizontalYaw(latestViewerPose.quat);
+    const markerOffset = new THREE.Vector3(0, 0, -0.6).applyAxisAngle(new THREE.Vector3(0, 1, 0), camYaw);
+    const markerWorldPos = latestViewerPose.pos.clone().add(markerOffset);
+
+    // Compute worldRoot rotation so local node direction matches camera's real-world look direction
+    const desiredHouseYaw = THREE.MathUtils.degToRad(markerFacingDeg);
+    const worldRootYaw = camYaw - desiredHouseYaw;
+
+    worldRoot.rotation.set(0, worldRootYaw, 0);
+    worldRoot.position.set(0, 0, 0);
+    worldRoot.updateMatrixWorld(true);
+
+    // Offset worldRoot so local node (node.x, 0, node.z) lands right on markerWorldPos
+    const localNodeVec = new THREE.Vector3(node.x, 0, node.z).applyAxisAngle(new THREE.Vector3(0, 1, 0), worldRootYaw);
+    worldRoot.position.set(
+      markerWorldPos.x - localNodeVec.x,
+      0,
+      markerWorldPos.z - localNodeVec.z
+    );
     worldRoot.updateMatrixWorld(true);
     worldRoot.visible = true;
 
     isLocked = true;
-    buildFrozenRoute(new THREE.Vector3(0, 0, 0), true);
-    statusEl.textContent = 'Entrance locked! Follow arrows.';
+    buildFrozenRoute(new THREE.Vector3(node.x, 0, node.z), anchorNodeKey);
+    statusEl.textContent = 'QR Locked at ' + node.name + '!';
+    debugEl.textContent = 'QR Auto-Locked: ' + MARKER_PAYLOAD;
   }
 
-  document.getElementById('lock-entrance-btn').addEventListener('click', lockTowardsEntrance);
+  // Native Android Chrome BarcodeDetector API (Zero external CDN needed!)
+  let barcodeDetector = null;
+  if ('BarcodeDetector' in window) {
+    try {
+      barcodeDetector = new BarcodeDetector({ formats: ['qr_code'] });
+    } catch (e) {
+      barcodeDetector = null;
+    }
+  }
 
-  // Selecting a new destination after arriving builds a fresh frozen route from your CURRENT room!
+  // Fallback hidden video stream ONLY when scanning QR before WebXR session starts
+  let scanInterval = null;
+  async function startPreARQRScan() {
+    if (!barcodeDetector) {
+      statusEl.textContent = 'Tap START AR, point at QR & tap Lock QR.';
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      const video = document.createElement('video');
+      video.srcObject = stream;
+      await video.play();
+
+      statusEl.textContent = 'Scanning 2nd phone QR code...';
+      scanInterval = setInterval(async () => {
+        if (isLocked) {
+          clearInterval(scanInterval);
+          stream.getTracks().forEach(t => t.stop());
+          return;
+        }
+        try {
+          const codes = await barcodeDetector.detect(video);
+          if (codes.length > 0 && codes[0].rawValue.startsWith('HOUSE_ANCHOR:')) {
+            const parts = codes[0].rawValue.split(':');
+            const nodeKey = parts[1] || 'mid_bed_door';
+            const deg = Number(parts[2] || 180);
+            clearInterval(scanInterval);
+            stream.getTracks().forEach(t => t.stop());
+            await launchWebXRWithMarker(nodeKey, deg);
+          }
+        } catch (e) {}
+      }, 300);
+    } catch (err) {
+      statusEl.textContent = 'Tap START AR to begin.';
+    }
+  }
+
+  let pendingMarkerLock = null;
+
+  async function launchWebXRWithMarker(nodeKey, deg) {
+    pendingMarkerLock = { nodeKey: nodeKey, deg: deg };
+    try {
+      const session = await navigator.xr.requestSession('immersive-ar', {
+        requiredFeatures: ['local-floor'],
+        optionalFeatures: ['dom-overlay'],
+        domOverlay: { root: document.getElementById('hud') }
+      });
+      renderer.xr.setReferenceSpaceType('local-floor');
+      await renderer.xr.setSession(session);
+      startBtn.style.display = 'none';
+      isLocked = false;
+      worldRoot.visible = false;
+      arrivalBanner.style.display = 'none';
+      statusEl.textContent = 'QR Recognized! Locking map...';
+
+      session.addEventListener('end', () => {
+        startBtn.style.display = 'block';
+        isLocked = false;
+        arrivalBanner.style.display = 'none';
+        turnGuideEl.style.display = 'none';
+        statusEl.textContent = 'AR ended. Tap START AR.';
+      });
+    } catch (err) {
+      statusEl.textContent = 'AR Error - ' + err.message;
+    }
+  }
+
+  startBtn.addEventListener('click', () => {
+    // Starts AR and locks immediately onto the QR Marker #1 you are pointing at
+    launchWebXRWithMarker('mid_bed_door', 180);
+  });
+
   document.getElementById('dest-select').addEventListener('change', () => {
     if (!isLocked || !latestViewerPose) return;
     worldRoot.updateMatrixWorld(true);
     const userHouse = worldRoot.worldToLocal(latestViewerPose.pos.clone());
-    buildFrozenRoute(userHouse, false);
+    buildFrozenRoute(userHouse, null);
   });
 
   document.getElementById('calibrate-btn').addEventListener('click', () => {
@@ -493,14 +619,14 @@
 
     NODES[destKey].x = Number(userHouse.x.toFixed(2));
     NODES[destKey].z = Number(userHouse.z.toFixed(2));
-    localStorage.setItem('house_ar_nodes_v8', JSON.stringify(NODES));
+    localStorage.setItem('house_ar_nodes_qr_v1', JSON.stringify(NODES));
 
-    buildFrozenRoute(userHouse, false);
+    buildFrozenRoute(userHouse, null);
     statusEl.textContent = 'Saved ' + NODES[destKey].name + '!';
   });
 
   document.getElementById('clear-cal-btn').addEventListener('click', () => {
-    localStorage.removeItem('house_ar_nodes_v8');
+    localStorage.removeItem('house_ar_nodes_qr_v1');
     NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
     statusEl.textContent = 'Cleared saved spots.';
   });
@@ -520,13 +646,12 @@
     rCtx.clearRect(0, 0, w, h);
 
     const scale = 26;
-    const offsetX = 210;
-    const offsetY = 195;
+    const offsetX = 205;
+    const offsetY = 190;
     function toCanvas(hx, hz) {
       return { cx: offsetX + hx * scale, cy: offsetY + hz * scale };
     }
 
-    // Draw interior & exterior walls in red-slate so openings are unmistakably clear
     rCtx.strokeStyle = '#64748b';
     rCtx.lineWidth = 3;
     for (let i = 0; i < WALLS.length; i++) {
@@ -538,7 +663,6 @@
       rCtx.stroke();
     }
 
-    // Draw frozen cyan route
     if (fixedPolyline.length > 1) {
       rCtx.strokeStyle = '#38bdf8';
       rCtx.lineWidth = 4;
@@ -555,7 +679,14 @@
     const md = toCanvas(0, 0);
     rCtx.fillStyle = '#ef4444';
     rCtx.beginPath();
-    rCtx.arc(md.cx, md.cy, 6, 0, Math.PI * 2);
+    rCtx.arc(md.cx, md.cy, 5, 0, Math.PI * 2);
+    rCtx.fill();
+
+    // QR Marker purple dot
+    const qm = toCanvas(NODES.mid_bed_door.x, NODES.mid_bed_door.z);
+    rCtx.fillStyle = '#8b5cf6';
+    rCtx.beginPath();
+    rCtx.arc(qm.cx, qm.cy, 6, 0, Math.PI * 2);
     rCtx.fill();
 
     // Destination green dot
@@ -566,7 +697,6 @@
     rCtx.arc(dn.cx, dn.cy, 7, 0, Math.PI * 2);
     rCtx.fill();
 
-    // User dot + vision cone
     if (userHouse) {
       const up = toCanvas(userHouse.x, userHouse.z);
       rCtx.save();
@@ -603,34 +733,7 @@
       startBtn.style.display = 'none';
       return;
     }
-    statusEl.textContent = 'Ready! Stand at Entrance & tap START AR.';
-  });
-
-  startBtn.addEventListener('click', async () => {
-    try {
-      const session = await navigator.xr.requestSession('immersive-ar', {
-        requiredFeatures: ['local-floor'],
-        optionalFeatures: ['dom-overlay'],
-        domOverlay: { root: document.getElementById('hud') }
-      });
-      renderer.xr.setReferenceSpaceType('local-floor');
-      await renderer.xr.setSession(session);
-      startBtn.style.display = 'none';
-      isLocked = false;
-      worldRoot.visible = false;
-      arrivalBanner.style.display = 'none';
-      statusEl.textContent = 'Stand at Entrance & tap Towards Entrance!';
-
-      session.addEventListener('end', () => {
-        startBtn.style.display = 'block';
-        isLocked = false;
-        arrivalBanner.style.display = 'none';
-        turnGuideEl.style.display = 'none';
-        statusEl.textContent = 'AR ended. Tap START AR.';
-      });
-    } catch (err) {
-      statusEl.textContent = 'AR Error - ' + err.message;
-    }
+    statusEl.textContent = 'Tap Show Marker QR -> open on 2nd phone -> START AR.';
   });
 
   const clock = new THREE.Clock();
@@ -648,6 +751,13 @@
           pos: new THREE.Vector3(p.x, p.y, p.z),
           quat: new THREE.Quaternion(o.x, o.y, o.z, o.w)
         };
+      }
+
+      // Lock onto QR marker once viewer pose is active
+      if (!isLocked && pendingMarkerLock && latestViewerPose) {
+        const info = pendingMarkerLock;
+        pendingMarkerLock = null;
+        lockFromQRMarker(info.nodeKey, info.deg);
       }
 
       if (isLocked && latestViewerPose) {
@@ -670,7 +780,6 @@
         const remDist = Math.max(0, totalRouteLength - maxProgressDist);
         const hasArrived = (directDistToEnd <= 1.15 || remDist <= 0.65);
 
-        // Reveal frozen arrows ahead of user's progress & find first visible arrow for off-screen turn guidance
         let firstVisibleArrow = null;
         for (let i = 0; i < fixedArrows.length; i++) {
           const arrowObj = fixedArrows[i];
@@ -686,7 +795,6 @@
           }
         }
 
-        // Off-screen Turn Callout: If next arrow is behind or beside user (> 55 deg off-center), tell user which way to turn!
         if (!hasArrived && firstVisibleArrow) {
           const dx = firstVisibleArrow.pos.x - userHouse.x;
           const dz = firstVisibleArrow.pos.z - userHouse.z;
