@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-  <title>House AR Navigation + 2D Blueprint Radar</title>
+  <title>House AR Navigation + Wall Guidance</title>
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; overflow: hidden; background: #0f172a; color: #fff; }
@@ -22,6 +22,12 @@
     button.nudge { background: #334155; color: #e2e8f0; padding: 8px 10px; }
     #status { font-size: 13px; color: #38bdf8; font-weight: 700; text-align: right; }
     #debug { font-size: 11px; color: #94a3b8; font-family: monospace; }
+    #turn-guide {
+      position: fixed; bottom: 24px; left: 16px; z-index: 25;
+      background: rgba(15, 23, 42, 0.92); border: 2px solid #f59e0b;
+      padding: 10px 14px; border-radius: 12px; font-size: 14px; font-weight: 800;
+      color: #facc15; display: none; max-width: 190px;
+    }
     #radar-wrap {
       position: fixed; bottom: 20px; right: 16px; z-index: 25;
       width: 148px; height: 154px; border-radius: 12px;
@@ -66,9 +72,10 @@
     <button class="nudge" id="clear-cal-btn">Clear Saved</button>
     <div id="status" style="flex:1;">Loading 3D engine...</div>
   </div>
-  <div id="debug">Pos: (0.0m, 0.0m) | Heading: 0°</div>
+  <div id="debug">Pos: (0.0m, 0.0m) | Route: Waiting</div>
 </div>
 
+<div id="turn-guide">TURN AROUND ↻</div>
 <div id="radar-wrap">
   <canvas id="radar-canvas" width="296" height="308"></canvas>
 </div>
@@ -80,6 +87,7 @@
 (function () {
   const statusEl = document.getElementById('status');
   const debugEl = document.getElementById('debug');
+  const turnGuideEl = document.getElementById('turn-guide');
   const arrivalBanner = document.getElementById('arrival-banner');
   const startBtn = document.getElementById('start-ar-btn');
   const radarCanvas = document.getElementById('radar-canvas');
@@ -93,53 +101,100 @@
   // Exact Blueprint Coordinates (Meters relative to Main Door D at 0,0)
   // Forward into Hall = -Z | Left = -X | Right = +X
   const DEFAULT_NODES = {
-    main_door:     { x:  0.00, z:  0.00, name: 'Main Door' },
-    hall_entry:    { x:  0.00, z: -1.20, name: 'Hall Entry' },
-    hall:          { x: -0.60, z: -2.60, name: 'Hall Center' },
-    hall_west:     { x: -2.40, z: -2.20, name: 'Hall West' },
-    hall_north:    { x: -1.20, z: -3.60, name: 'Hall North' },
-    dining_door:   { x: -2.60, z: -0.60, name: 'Dining Opening' },
-    dining:        { x: -3.20, z:  1.20, name: 'Dining Room' },
-    front_kitchen: { x: -5.60, z:  1.20, name: 'Front Kitchen' },
-    inner_kitchen: { x: -5.20, z: -2.20, name: 'Inner Kitchen' },
-    mid_bed:       { x: -1.60, z: -5.00, name: 'Middle Bedroom' },
-    corner_bed:    { x:  0.40, z: -4.80, name: 'Corner Bedroom' }
+    main_door:          { x:  0.00, z:  0.00, name: 'Main Door' },
+    hall_entry:         { x:  0.00, z: -1.20, name: 'Hall Entry' },
+    hall:               { x: -0.60, z: -2.60, name: 'Hall Center' },
+    hall_west:          { x: -2.40, z: -2.20, name: 'Hall West' },
+    hall_north:         { x: -1.20, z: -3.60, name: 'Hall North' },
+    dining_door:        { x: -2.60, z: -0.60, name: 'Dining Opening' },
+    dining:             { x: -3.20, z:  1.20, name: 'Dining Room' },
+    front_kitchen_door: { x: -4.40, z:  1.20, name: 'Front Kitchen Door' },
+    front_kitchen:      { x: -5.60, z:  1.20, name: 'Front Kitchen' },
+    inner_kitchen_door: { x: -4.20, z: -1.80, name: 'Inner Kitchen Door' },
+    inner_kitchen:      { x: -5.20, z: -1.80, name: 'Inner Kitchen' },
+    mid_bed_door:       { x: -1.50, z: -4.00, name: 'Middle Bedroom Door' },
+    mid_bed:            { x: -1.60, z: -5.00, name: 'Middle Bedroom' },
+    corner_bed_door:    { x:  0.30, z: -3.80, name: 'Corner Bedroom Door' },
+    corner_bed:         { x:  0.40, z: -4.80, name: 'Corner Bedroom' }
   };
 
   let NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
-  const saved = localStorage.getItem('house_ar_nodes_v7');
+  const saved = localStorage.getItem('house_ar_nodes_v8');
   if (saved) {
     try { Object.assign(NODES, JSON.parse(saved)); } catch (e) {}
   }
 
+  // Doorway-enforced graph: Front Kitchen <-> Inner Kitchen MUST pass through Dining & Hall West (never through the dividing wall!)
   const EDGES = {
-    main_door:     ['hall_entry'],
-    hall_entry:    ['main_door', 'hall', 'corner_bed'],
-    hall:          ['hall_entry', 'hall_west', 'hall_north'],
-    hall_west:     ['hall', 'dining_door', 'inner_kitchen'],
-    dining_door:   ['hall_west', 'dining'],
-    dining:        ['dining_door', 'front_kitchen'],
-    front_kitchen: ['dining'],
-    inner_kitchen: ['hall_west'],
-    hall_north:    ['hall', 'mid_bed'],
-    mid_bed:       ['hall_north'],
-    corner_bed:    ['hall_entry']
+    main_door:          ['hall_entry'],
+    hall_entry:         ['main_door', 'hall', 'corner_bed_door'],
+    hall:               ['hall_entry', 'hall_west', 'hall_north'],
+    hall_west:          ['hall', 'dining_door', 'inner_kitchen_door'],
+    dining_door:        ['hall_west', 'dining'],
+    dining:             ['dining_door', 'front_kitchen_door'],
+    front_kitchen_door: ['dining', 'front_kitchen'],
+    front_kitchen:      ['front_kitchen_door'],
+    inner_kitchen_door: ['hall_west', 'inner_kitchen'],
+    inner_kitchen:      ['inner_kitchen_door'],
+    hall_north:         ['hall', 'mid_bed_door'],
+    mid_bed_door:       ['hall_north', 'mid_bed'],
+    mid_bed:            ['mid_bed_door'],
+    corner_bed_door:    ['hall_entry', 'corner_bed'],
+    corner_bed:         ['corner_bed_door']
   };
 
-  // Find closest edge/node on graph without jumping erratically
-  function getClosestGraphNode(ux, uz) {
-    let bestKey = 'main_door';
-    let bestDist = Infinity;
-    const keys = Object.keys(NODES);
+  // Virtual Wall Segments [x1, z1, x2, z2] to block wrong openings & visualize layout on radar
+  const WALLS = [
+    [-6.6, -5.8,  1.2, -5.8], // Back exterior wall
+    [-6.6, -5.8, -6.6,  2.6], // Left exterior wall
+    [-6.6,  2.6,  1.2,  2.6], // Front exterior wall
+    [ 1.2, -5.8,  1.2,  2.6], // Right exterior wall
+    [-6.6, -0.2, -3.9, -0.2], // Wall dividing Front Kitchen & Inner Kitchen (NO direct door!)
+    [-3.9, -0.2, -3.9, -1.2], // Inner Kitchen east wall
+    [-3.9, -2.5, -3.9, -5.8], // Inner Kitchen / Wash wall
+    [-3.2, -0.2, -0.8, -0.2], // Wall between Hall & Dining (opening at x=-2.6)
+    [-3.9, -3.8, -2.0, -3.8], // Bedroom south wall left
+    [-0.9, -3.8,  0.0, -3.8]  // Bedroom south wall right
+  ];
+
+  // Find closest point ON ANY WALKABLE CORRIDOR EDGE (prevents snapping to a node behind a wall!)
+  function getClosestWalkableAnchor(ux, uz) {
+    let bestPoint = new THREE.Vector3(ux, 0, uz);
+    let bestNodeKey = 'main_door';
+    let minSqDist = Infinity;
+
+    const keys = Object.keys(EDGES);
     for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
-      const d = Math.hypot(ux - NODES[k].x, uz - NODES[k].z);
-      if (d < bestDist) {
-        bestDist = d;
-        bestKey = k;
+      const aKey = keys[i];
+      const ax = NODES[aKey].x;
+      const az = NODES[aKey].z;
+      const neighbors = EDGES[aKey];
+
+      for (let j = 0; j < neighbors.length; j++) {
+        const bKey = neighbors[j];
+        const bx = NODES[bKey].x;
+        const bz = NODES[bKey].z;
+
+        const vx = bx - ax;
+        const vz = bz - az;
+        const lenSq = vx * vx + vz * vz;
+        let t = 0;
+        if (lenSq > 0.0001) {
+          t = ((ux - ax) * vx + (uz - az) * vz) / lenSq;
+          t = Math.max(0, Math.min(1, t));
+        }
+        const px = ax + t * vx;
+        const pz = az + t * vz;
+        const dSq = (ux - px) * (ux - px) + (uz - pz) * (uz - pz);
+
+        if (dSq < minSqDist) {
+          minSqDist = dSq;
+          bestPoint.set(px, 0, pz);
+          bestNodeKey = (t < 0.5) ? aKey : bKey;
+        }
       }
     }
-    return bestKey;
+    return { point: bestPoint, nearestKey: bestNodeKey };
   }
 
   function findPath(startKey, goalKey) {
@@ -148,7 +203,7 @@
     while (queue.length > 0) {
       const path = queue.shift();
       const node = path[path.length - 1];
-      if (node === goalKey) return path.map(k => NODES[k]);
+      if (node === goalKey) return path.map(k => ({ key: k, ...NODES[k] }));
       const neighbors = EDGES[node] || [];
       for (let i = 0; i < neighbors.length; i++) {
         const neighbor = neighbors[i];
@@ -158,7 +213,7 @@
         }
       }
     }
-    return [NODES[startKey], NODES[goalKey]];
+    return [{ key: startKey, ...NODES[startKey] }, { key: goalKey, ...NODES[goalKey] }];
   }
 
   // Three.js Scene
@@ -171,11 +226,11 @@
   renderer.xr.enabled = true;
   document.body.appendChild(renderer.domElement);
 
-  // Pure static worldRoot (NO hardware anchor overwriting!)
   const worldRoot = new THREE.Group();
   worldRoot.visible = false;
   scene.add(worldRoot);
 
+  // Frozen route container (NEVER moves or shifts once locked!)
   const fixedRouteGroup = new THREE.Group();
   worldRoot.add(fixedRouteGroup);
 
@@ -188,9 +243,28 @@
   doorOriginMarker.position.set(0, 0.02, 0);
   worldRoot.add(doorOriginMarker);
 
+  // Translucent 3D Virtual Wall Barriers (Visual guide so first-time users never walk into open non-doorway spaces!)
+  const wallGroup = new THREE.Group();
+  const wallMat = new THREE.MeshBasicMaterial({
+    color: 0xf43f5e,
+    transparent: true,
+    opacity: 0.14,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  for (let i = 0; i < WALLS.length; i++) {
+    const [x1, z1, x2, z2] = WALLS[i];
+    const len = Math.hypot(x2 - x1, z2 - z1);
+    const wallMesh = new THREE.Mesh(new THREE.PlaneGeometry(len, 1.4), wallMat);
+    wallMesh.position.set((x1 + x2) / 2, 0.7, (z1 + z2) / 2);
+    wallMesh.rotation.y = Math.atan2(-(z2 - z1), x2 - x1);
+    wallGroup.add(wallMesh);
+  }
+  worldRoot.add(wallGroup);
+
   const ARROW_HEIGHT = 0.85;
-  const ARROW_SPACING = 0.55;
-  const VISIBLE_AHEAD_DIST = 2.6;
+  const ARROW_SPACING = 0.50;
+  const VISIBLE_AHEAD_DIST = 2.5;
 
   function create3DArrowGeometry() {
     const geom = new THREE.BufferGeometry();
@@ -233,6 +307,7 @@
   let fixedArrows = [];
   let totalRouteLength = 0;
   let maxProgressDist = 0;
+  let currentStartLabel = 'Main Door';
 
   function getHorizontalYaw(quat) {
     const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(quat);
@@ -245,8 +320,8 @@
     return Math.atan2(-forward.x, -forward.z);
   }
 
-  // Build frozen route from exact user position (or Main Door on initial lock)
-  function buildFixedRoute(startPosLocal, useMainDoorStart) {
+  // Build and FREEZE route from user's exact room/corridor position
+  function buildFrozenRoute(userLocalPos, useMainDoorOrigin) {
     while (fixedRouteGroup.children.length) {
       fixedRouteGroup.remove(fixedRouteGroup.children[0]);
     }
@@ -257,23 +332,45 @@
     arrivalBanner.style.display = 'none';
 
     const destKey = document.getElementById('dest-select').value;
-    const startKey = useMainDoorStart ? 'main_door' : getClosestGraphNode(startPosLocal.x, startPosLocal.z);
+    let startKey = 'main_door';
+    let startPt = new THREE.Vector3(0, ARROW_HEIGHT, 0);
+
+    if (!useMainDoorOrigin) {
+      const snap = getClosestWalkableAnchor(userLocalPos.x, userLocalPos.z);
+      startKey = snap.nearestKey;
+      // Start exactly where user is standing, then connect to the snapped corridor anchor so path never cuts through walls!
+      fixedPolyline.push(new THREE.Vector3(userLocalPos.x, ARROW_HEIGHT, userLocalPos.z));
+      if (Math.hypot(userLocalPos.x - snap.point.x, userLocalPos.z - snap.point.z) > 0.25) {
+        fixedPolyline.push(new THREE.Vector3(snap.point.x, ARROW_HEIGHT, snap.point.z));
+      }
+      startPt = snap.point;
+    } else {
+      fixedPolyline.push(startPt);
+    }
+
+    currentStartLabel = NODES[startKey].name;
     const routeNodes = findPath(startKey, destKey);
 
-    const originPt = useMainDoorStart
-      ? new THREE.Vector3(0, ARROW_HEIGHT, 0)
-      : new THREE.Vector3(startPosLocal.x, ARROW_HEIGHT, startPosLocal.z);
-    fixedPolyline.push(originPt);
+    for (let i = 0; i < routeNodes.length; i++) {
+      const rn = routeNodes[i];
+      const last = fixedPolyline[fixedPolyline.length - 1];
+      if (Math.hypot(rn.x - last.x, rn.z - last.z) > 0.2) {
+        fixedPolyline.push(new THREE.Vector3(rn.x, ARROW_HEIGHT, rn.z));
+      }
+    }
 
-    const startIdx = (routeNodes.length > 1 && startKey !== destKey) ? 1 : 0;
-    for (let i = startIdx; i < routeNodes.length; i++) {
-      fixedPolyline.push(new THREE.Vector3(routeNodes[i].x, ARROW_HEIGHT, routeNodes[i].z));
+    // Ensure exact destination coordinate is the final point
+    const finalNode = NODES[destKey];
+    const lastPt = fixedPolyline[fixedPolyline.length - 1];
+    if (Math.hypot(finalNode.x - lastPt.x, finalNode.z - lastPt.z) > 0.05) {
+      fixedPolyline.push(new THREE.Vector3(finalNode.x, ARROW_HEIGHT, finalNode.z));
     }
 
     worldRoot.updateMatrixWorld(true);
 
+    // Spawn fixed 3D arrows along the frozen polyline
     let distAccum = 0;
-    let nextArrowDist = 0.45;
+    let nextArrowDist = 0.40;
 
     for (let i = 0; i < fixedPolyline.length - 1; i++) {
       const a = fixedPolyline[i];
@@ -313,7 +410,6 @@
 
     totalRouteLength = distAccum;
 
-    const finalNode = NODES[destKey];
     destGroup.visible = true;
     destGroup.position.set(finalNode.x, 0.02, finalNode.z);
   }
@@ -362,7 +458,6 @@
     return bestProgress;
   }
 
-  // Lock ONLY when user clicks "Towards Entrance"
   function lockTowardsEntrance() {
     if (!latestViewerPose) {
       statusEl.textContent = 'Move phone slowly over floor first!';
@@ -376,17 +471,18 @@
     worldRoot.visible = true;
 
     isLocked = true;
-    buildFixedRoute(new THREE.Vector3(0, 0, 0), true);
-    statusEl.textContent = 'Entrance locked! Walk forward.';
+    buildFrozenRoute(new THREE.Vector3(0, 0, 0), true);
+    statusEl.textContent = 'Entrance locked! Follow arrows.';
   }
 
   document.getElementById('lock-entrance-btn').addEventListener('click', lockTowardsEntrance);
 
+  // Selecting a new destination after arriving builds a fresh frozen route from your CURRENT room!
   document.getElementById('dest-select').addEventListener('change', () => {
     if (!isLocked || !latestViewerPose) return;
     worldRoot.updateMatrixWorld(true);
     const userHouse = worldRoot.worldToLocal(latestViewerPose.pos.clone());
-    buildFixedRoute(userHouse, false);
+    buildFrozenRoute(userHouse, false);
   });
 
   document.getElementById('calibrate-btn').addEventListener('click', () => {
@@ -397,14 +493,14 @@
 
     NODES[destKey].x = Number(userHouse.x.toFixed(2));
     NODES[destKey].z = Number(userHouse.z.toFixed(2));
-    localStorage.setItem('house_ar_nodes_v7', JSON.stringify(NODES));
+    localStorage.setItem('house_ar_nodes_v8', JSON.stringify(NODES));
 
-    buildFixedRoute(userHouse, false);
+    buildFrozenRoute(userHouse, false);
     statusEl.textContent = 'Saved ' + NODES[destKey].name + '!';
   });
 
   document.getElementById('clear-cal-btn').addEventListener('click', () => {
-    localStorage.removeItem('house_ar_nodes_v7');
+    localStorage.removeItem('house_ar_nodes_v8');
     NODES = JSON.parse(JSON.stringify(DEFAULT_NODES));
     statusEl.textContent = 'Cleared saved spots.';
   });
@@ -418,13 +514,11 @@
     refreshFixedArrowOrientations();
   });
 
-  // Draw Live 2D Blueprint Mini-Map Radar
   function drawRadar(userHouse, userYawInHouse) {
     const w = radarCanvas.width;
     const h = radarCanvas.height;
     rCtx.clearRect(0, 0, w, h);
 
-    // Map house coords X:[-7.5, 2.5], Z:[-6.5, 3.5] onto canvas
     const scale = 26;
     const offsetX = 210;
     const offsetY = 195;
@@ -432,29 +526,19 @@
       return { cx: offsetX + hx * scale, cy: offsetY + hz * scale };
     }
 
-    // Draw room layout outline & walls
-    rCtx.strokeStyle = '#475569';
-    rCtx.lineWidth = 2;
-    rCtx.strokeRect(offsetX - 6.8 * scale, offsetY - 6.2 * scale, 8.2 * scale, 8.8 * scale);
-
-    // Draw edges (walkable corridors)
-    rCtx.strokeStyle = '#334155';
+    // Draw interior & exterior walls in red-slate so openings are unmistakably clear
+    rCtx.strokeStyle = '#64748b';
     rCtx.lineWidth = 3;
-    const edgeKeys = Object.keys(EDGES);
-    for (let i = 0; i < edgeKeys.length; i++) {
-      const k = edgeKeys[i];
-      const p1 = toCanvas(NODES[k].x, NODES[k].z);
-      const list = EDGES[k];
-      for (let j = 0; j < list.length; j++) {
-        const p2 = toCanvas(NODES[list[j]].x, NODES[list[j]].z);
-        rCtx.beginPath();
-        rCtx.moveTo(p1.cx, p1.cy);
-        rCtx.lineTo(p2.cx, p2.cy);
-        rCtx.stroke();
-      }
+    for (let i = 0; i < WALLS.length; i++) {
+      const p1 = toCanvas(WALLS[i][0], WALLS[i][1]);
+      const p2 = toCanvas(WALLS[i][2], WALLS[i][3]);
+      rCtx.beginPath();
+      rCtx.moveTo(p1.cx, p1.cy);
+      rCtx.lineTo(p2.cx, p2.cy);
+      rCtx.stroke();
     }
 
-    // Draw active frozen route in cyan
+    // Draw frozen cyan route
     if (fixedPolyline.length > 1) {
       rCtx.strokeStyle = '#38bdf8';
       rCtx.lineWidth = 4;
@@ -467,14 +551,14 @@
       rCtx.stroke();
     }
 
-    // Draw Main Door red dot
+    // Main Door red dot
     const md = toCanvas(0, 0);
     rCtx.fillStyle = '#ef4444';
     rCtx.beginPath();
     rCtx.arc(md.cx, md.cy, 6, 0, Math.PI * 2);
     rCtx.fill();
 
-    // Draw Destination green dot
+    // Destination green dot
     const destKey = document.getElementById('dest-select').value;
     const dn = toCanvas(NODES[destKey].x, NODES[destKey].z);
     rCtx.fillStyle = '#10b981';
@@ -482,15 +566,14 @@
     rCtx.arc(dn.cx, dn.cy, 7, 0, Math.PI * 2);
     rCtx.fill();
 
-    // Draw Live User Position & Facing Cone
+    // User dot + vision cone
     if (userHouse) {
       const up = toCanvas(userHouse.x, userHouse.z);
       rCtx.save();
       rCtx.translate(up.cx, up.cy);
       rCtx.rotate(-userYawInHouse);
 
-      // Flashlight vision cone
-      rCtx.fillStyle = 'rgba(250, 204, 21, 0.32)';
+      rCtx.fillStyle = 'rgba(250, 204, 21, 0.35)';
       rCtx.beginPath();
       rCtx.moveTo(0, 0);
       rCtx.lineTo(-14, -28);
@@ -498,7 +581,6 @@
       rCtx.closePath();
       rCtx.fill();
 
-      // User dot
       rCtx.fillStyle = '#facc15';
       rCtx.beginPath();
       rCtx.arc(0, 0, 6, 0, Math.PI * 2);
@@ -543,6 +625,7 @@
         startBtn.style.display = 'block';
         isLocked = false;
         arrivalBanner.style.display = 'none';
+        turnGuideEl.style.display = 'none';
         statusEl.textContent = 'AR ended. Tap START AR.';
       });
     } catch (err) {
@@ -571,7 +654,6 @@
         worldRoot.updateMatrixWorld(true);
         const userHouse = worldRoot.worldToLocal(latestViewerPose.pos.clone());
 
-        // User's facing angle inside the house coordinate system
         const worldYaw = getHorizontalYaw(latestViewerPose.quat);
         const houseYaw = worldYaw - worldRoot.rotation.y;
 
@@ -588,12 +670,15 @@
         const remDist = Math.max(0, totalRouteLength - maxProgressDist);
         const hasArrived = (directDistToEnd <= 1.15 || remDist <= 0.65);
 
+        // Reveal frozen arrows ahead of user's progress & find first visible arrow for off-screen turn guidance
+        let firstVisibleArrow = null;
         for (let i = 0; i < fixedArrows.length; i++) {
           const arrowObj = fixedArrows[i];
           const aheadBy = arrowObj.distFromStart - maxProgressDist;
 
           if (!hasArrived && aheadBy > 0.15 && aheadBy <= VISIBLE_AHEAD_DIST) {
             arrowObj.mesh.visible = true;
+            if (!firstVisibleArrow) firstVisibleArrow = arrowObj;
             const pulse = 0.5 + 0.5 * Math.sin(t * 6 - i * 0.9);
             arrowObj.mesh.material.opacity = 0.45 + 0.55 * pulse;
           } else {
@@ -601,9 +686,34 @@
           }
         }
 
+        // Off-screen Turn Callout: If next arrow is behind or beside user (> 55 deg off-center), tell user which way to turn!
+        if (!hasArrived && firstVisibleArrow) {
+          const dx = firstVisibleArrow.pos.x - userHouse.x;
+          const dz = firstVisibleArrow.pos.z - userHouse.z;
+          const targetYaw = Math.atan2(-dx, -dz);
+          let angleDiff = targetYaw - houseYaw;
+          while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+          while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+
+          const degDiff = THREE.MathUtils.radToDeg(angleDiff);
+          if (Math.abs(degDiff) > 55) {
+            turnGuideEl.style.display = 'block';
+            if (Math.abs(degDiff) > 135) {
+              turnGuideEl.textContent = 'TURN AROUND ↻';
+            } else if (degDiff > 0) {
+              turnGuideEl.textContent = 'TURN LEFT ↰ (' + Math.round(Math.abs(degDiff)) + '°)';
+            } else {
+              turnGuideEl.textContent = 'TURN RIGHT ↱ (' + Math.round(Math.abs(degDiff)) + '°)';
+            }
+          } else {
+            turnGuideEl.style.display = 'none';
+          }
+        } else {
+          turnGuideEl.style.display = 'none';
+        }
+
         destRing.scale.setScalar(1 + 0.15 * Math.sin(t * 4));
-        const deg = Math.round(THREE.MathUtils.radToDeg(houseYaw));
-        debugEl.textContent = 'Pos: (' + userHouse.x.toFixed(1) + 'm, ' + userHouse.z.toFixed(1) + 'm) | Angle: ' + deg + '°';
+        debugEl.textContent = 'From: ' + currentStartLabel + ' | Pos: (' + userHouse.x.toFixed(1) + ', ' + userHouse.z.toFixed(1) + ')';
 
         if (hasArrived) {
           statusEl.textContent = 'ARRIVED: ' + finalNode.name;
